@@ -11,8 +11,7 @@ import PromptModal from './PromptModal';
 import ConfirmModal from './ConfirmModal';
 import SocialDrawer from './SocialDrawer';
 import AdminModal from './AdminModal';
-import { formatDistanceToNow, format } from 'date-fns';
-import { vi } from 'date-fns/locale';
+import { format } from 'date-fns';
 
 export default function Board() {
   const navigate = useNavigate();
@@ -164,7 +163,7 @@ export default function Board() {
     if (source.droppableId === destination.droppableId) {
       const newTasks = Array.from(sourceList.tasks);
       const [removed] = newTasks.splice(source.index, 1);
-      const movedTask = { ...removed, updatedAt: new Date().toISOString() } as any;
+      const movedTask = { ...(removed as any), updatedAt: new Date().toISOString() } as any;
       newTasks.splice(destination.index, 0, movedTask);
 
       const newLists = currentProject.lists.map((list: any) => {
@@ -181,7 +180,7 @@ export default function Board() {
       const destTasks = Array.from(destList.tasks);
       const [removed] = sourceTasks.splice(source.index, 1);
       const movedTask = { 
-        ...removed, 
+        ...(removed as any), 
         updatedAt: new Date().toISOString(),
         activities: [{ id: Date.now().toString(), content: `Đã di chuyển thẻ sang: ${destList.title}`, createdAt: new Date().toISOString() }, ...((removed as any).activities || [])]
       } as any;
@@ -564,16 +563,17 @@ export default function Board() {
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
                                   <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{task.content}</span>
                                   <div style={{ display: 'flex', gap: '4px', alignItems: 'center', flexShrink: 0 }}>
-                                    <History 
-                                        size={14} 
-                                        color="var(--text-muted)" 
-                                        style={{ cursor: 'pointer', opacity: 0.7 }} 
-                                        onClick={(e) => { 
-                                          e.stopPropagation(); 
-                                          setHistoryTask(task);
-                                        }}
-                                        title="Xem lịch sử"
-                                      />
+                                      <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
+                                        <History 
+                                          size={14} 
+                                          color="var(--text-muted)" 
+                                          style={{ cursor: 'pointer', opacity: 0.7 }} 
+                                          onClick={(e) => { 
+                                            e.stopPropagation(); 
+                                            setHistoryTask(task);
+                                          }}
+                                        />
+                                      </span>
                                     <Copy 
                                       size={14} 
                                       color="var(--text-muted)" 
