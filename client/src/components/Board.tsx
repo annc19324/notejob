@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
-import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Pencil, Bell, Shield, Copy } from 'lucide-react';
+import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Pencil, Bell, Shield, Copy, History } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -11,7 +11,7 @@ import PromptModal from './PromptModal';
 import ConfirmModal from './ConfirmModal';
 import SocialDrawer from './SocialDrawer';
 import AdminModal from './AdminModal';
-import { formatDistanceToNow } from 'date-fns';
+import { formatDistanceToNow, format } from 'date-fns';
 import { vi } from 'date-fns/locale';
 
 export default function Board() {
@@ -48,6 +48,7 @@ export default function Board() {
   
   const [confirmState, setConfirmState] = useState<any>({ isOpen: false });
   const [promptState, setPromptState] = useState<any>({ isOpen: false });
+  const [historyTask, setHistoryTask] = useState<any>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -163,7 +164,8 @@ export default function Board() {
     if (source.droppableId === destination.droppableId) {
       const newTasks = Array.from(sourceList.tasks);
       const [removed] = newTasks.splice(source.index, 1);
-      newTasks.splice(destination.index, 0, removed);
+      const movedTask = { ...removed, updatedAt: new Date().toISOString() } as any;
+      newTasks.splice(destination.index, 0, movedTask);
 
       const newLists = currentProject.lists.map((list: any) => {
         if (list.id === sourceList.id) return { ...list, tasks: newTasks };
@@ -178,7 +180,12 @@ export default function Board() {
       const sourceTasks = Array.from(sourceList.tasks);
       const destTasks = Array.from(destList.tasks);
       const [removed] = sourceTasks.splice(source.index, 1);
-      destTasks.splice(destination.index, 0, removed);
+      const movedTask = { 
+        ...removed, 
+        updatedAt: new Date().toISOString(),
+        activities: [{ id: Date.now().toString(), content: `Đã di chuyển thẻ sang: ${destList.title}`, createdAt: new Date().toISOString() }, ...((removed as any).activities || [])]
+      } as any;
+      destTasks.splice(destination.index, 0, movedTask);
 
       const newLists = currentProject.lists.map((list: any) => {
         if (list.id === sourceList.id) return { ...list, tasks: sourceTasks };
@@ -281,7 +288,14 @@ export default function Board() {
     }
     
     const tempId = `temp-task-${Date.now()}`;
-    const newTask = { id: tempId, content: newTaskContent, listId, createdAt: new Date().toISOString() };
+    const newTask = { 
+      id: tempId, 
+      content: newTaskContent, 
+      listId, 
+      createdAt: new Date().toISOString(), 
+      updatedAt: new Date().toISOString(),
+      activities: [{ id: Date.now().toString(), content: 'Đã tạo thẻ', createdAt: new Date().toISOString() }]
+    };
     
     const newLists = data.currentProject.lists.map((list: any) => {
       if (list.id === listId) {
@@ -492,6 +506,31 @@ export default function Board() {
         )}
       </div>
 
+      {historyTask && (
+        <div className="modal-overlay" onClick={() => setHistoryTask(null)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ width: '500px', maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+              <h2 style={{ margin: 0 }}>Lịch sử: {historyTask.content}</h2>
+              <button className="icon-btn" onClick={() => setHistoryTask(null)}>&times;</button>
+            </div>
+            <div style={{ overflowY: 'auto', flex: 1, paddingRight: '8px' }}>
+              {historyTask.activities?.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {historyTask.activities.map((act: any) => (
+                    <div key={act.id} style={{ padding: '12px', background: 'var(--bg-dark)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: '14px', marginBottom: '4px' }}>{act.content}</div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{format(new Date(act.createdAt), 'HH:mm:ss dd/MM/yyyy')}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ textAlign: 'center', padding: '20px', color: 'var(--text-muted)' }}>Chưa có lịch sử nào.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="board-canvas">
         <DragDropContext onDragEnd={onDragEnd}>
           <div className="lists-container">
@@ -525,6 +564,16 @@ export default function Board() {
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
                                   <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{task.content}</span>
                                   <div style={{ display: 'flex', gap: '4px', alignItems: 'center', flexShrink: 0 }}>
+                                    <History 
+                                        size={14} 
+                                        color="var(--text-muted)" 
+                                        style={{ cursor: 'pointer', opacity: 0.7 }} 
+                                        onClick={(e) => { 
+                                          e.stopPropagation(); 
+                                          setHistoryTask(task);
+                                        }}
+                                        title="Xem lịch sử"
+                                      />
                                     <Copy 
                                       size={14} 
                                       color="var(--text-muted)" 
@@ -543,11 +592,9 @@ export default function Board() {
                                     />
                                   </div>
                                 </div>
-                                {task.createdAt && (
-                                  <span className="task-card-time">
-                                    {formatDistanceToNow(new Date(task.createdAt), { addSuffix: true, locale: vi })}
-                                  </span>
-                                )}
+                                <span className="task-card-time">
+                                    {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
+                                </span>
                               </div>
                             )}
                           </Draggable>

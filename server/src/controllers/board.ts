@@ -43,7 +43,7 @@ export const getBoardData = async (req: AuthRequest, res: Response) => {
         include: {
           lists: {
             orderBy: { order: 'asc' },
-            include: { tasks: { orderBy: { order: 'asc' } } }
+            include: { tasks: { orderBy: { order: 'asc' }, include: { activities: { orderBy: { createdAt: 'desc' } } } } }
           }
         }
       });
@@ -56,7 +56,7 @@ export const getBoardData = async (req: AuthRequest, res: Response) => {
         include: {
           lists: {
             orderBy: { order: 'asc' },
-            include: { tasks: { orderBy: { order: 'asc' } } }
+            include: { tasks: { orderBy: { order: 'asc' }, include: { activities: { orderBy: { createdAt: 'desc' } } } } }
           }
         }
       });
@@ -105,8 +105,12 @@ export const createTask = async (req: AuthRequest, res: Response) => {
         id: id || undefined,
         content,
         listId,
-        order: tasksCount
-      }
+        order: tasksCount,
+        activities: {
+          create: [{ content: 'Đã tạo thẻ' }]
+        }
+      },
+      include: { activities: true }
     });
     
     res.json(task);
@@ -140,6 +144,18 @@ export const moveTask = async (req: AuthRequest, res: Response) => {
         where: { id: taskId },
         data: { order: destIndex }
       });
+      
+      if (sourceListId !== destListId) {
+        const destList = await tx.list.findUnique({ where: { id: destListId } });
+        if (destList) {
+          await tx.taskActivity.create({
+            data: {
+              taskId,
+              content: `Đã di chuyển thẻ sang: ${destList.title}`
+            }
+          });
+        }
+      }
     });
 
     res.json({ success: true });
