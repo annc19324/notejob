@@ -97,11 +97,12 @@ export const createProject = async (req: AuthRequest, res: Response) => {
 
 export const createTask = async (req: AuthRequest, res: Response) => {
   try {
-    const { listId, content } = req.body;
+    const { id, listId, content } = req.body;
     const tasksCount = await prisma.task.count({ where: { listId } });
     
     const task = await prisma.task.create({
       data: {
+        id: id || undefined,
         content,
         listId,
         order: tasksCount
@@ -150,10 +151,10 @@ export const moveTask = async (req: AuthRequest, res: Response) => {
 
 export const createList = async (req: AuthRequest, res: Response) => {
   try {
-    const { projectId, title } = req.body;
+    const { id, projectId, title } = req.body;
     const listsCount = await prisma.list.count({ where: { projectId } });
     const list = await prisma.list.create({
-      data: { projectId, title, order: listsCount },
+      data: { id: id || undefined, projectId, title, order: listsCount },
       include: { tasks: true }
     });
     res.json(list);

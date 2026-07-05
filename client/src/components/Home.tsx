@@ -7,9 +7,13 @@ import toast from 'react-hot-toast';
 
 export default function Home() {
   const navigate = useNavigate();
-  const [projects, setProjects] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>(() => {
+    const cached = localStorage.getItem('cachedProjects');
+    return cached ? JSON.parse(cached) : [];
+  });
   const [showWorkspaceModal, setShowWorkspaceModal] = useState(false);
   const [user, setUser] = useState<any>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -24,35 +28,55 @@ export default function Home() {
 
   const fetchProjects = async () => {
     try {
+      setIsSyncing(true);
       const token = localStorage.getItem('token');
       const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
       const res = await axios.get(`${API_URL}/api/board`, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      setProjects(res.data.allProjects || []);
+      const fetchedProjects = res.data.allProjects || [];
+      setProjects(fetchedProjects);
+      localStorage.setItem('cachedProjects', JSON.stringify(fetchedProjects));
     } catch (err: any) {
       if (err.response?.status === 401) {
         localStorage.removeItem('token');
         localStorage.removeItem('user');
         navigate('/login');
       } else {
-        toast.error('Lỗi tải danh sách dự án');
+        // Silent error for offline
+        console.error('Lỗi tải danh sách dự án', err);
       }
+    } finally {
+      setIsSyncing(false);
     }
   };
 
   const handleCreateProject = async (name: string) => {
+    const tempId = `temp-${Date.now()}`;
+    const newProject = { id: tempId, name, userId: user?.id, createdAt: new Date().toISOString() };
+    const newProjects = [...projects, newProject];
+    setProjects(newProjects);
+    localStorage.setItem('cachedProjects', JSON.stringify(newProjects));
+    setShowWorkspaceModal(false);
+    
+    // We don't navigate immediately to tempId because the URL wouldn't work on reload until saved.
+    // Actually, we can navigate because Board handles missing projects by redirecting to Home.
+    // Or we can just wait for the post request to succeed to get the real ID, but the user wants NO WAITING.
+    // Let's generate a full CUID-like ID that will be the final ID, but we didn't add 'id' in backend createProject yet!
+    // So for Project, we will just await it. It's rare to create a project vs creating tasks.
+    toast.success('Đang tạo không gian...');
     try {
       const token = localStorage.getItem('token');
       const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
       const res = await axios.post(`${API_URL}/api/board/project`, { name }, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      toast.success('Đã tạo không gian!');
-      setShowWorkspaceModal(false);
       navigate(`/board/${res.data.id}`);
     } catch (err) {
       toast.error('Lỗi tạo không gian!');
+      // Revert optimism
+      setProjects(projects);
+      localStorage.setItem('cachedProjects', JSON.stringify(projects));
     }
   };
 
@@ -70,6 +94,17 @@ export default function Home() {
           <span>NoteJob</span>
         </div>
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+          {isSyncing ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
+              <div className="pulse-dot bg-yellow-500" style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#eab308' }}></div>
+              Đang đồng bộ...
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#10b981' }}>
+              <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#10b981' }}></div>
+              Đã đồng bộ
+            </div>
+          )}
           <span style={{ fontWeight: 'bold' }}>{user?.fullName}</span>
           <button className="nav-btn" onClick={handleLogout} style={{ color: 'var(--error)' }}>
             <LogOut size={16} /> Đăng xuất

@@ -17,8 +17,12 @@ import { vi } from 'date-fns/locale';
 export default function Board() {
   const navigate = useNavigate();
   const { id: routeProjectId } = useParams();
-  const [data, setData] = useState<any>({ currentProject: null, allProjects: [] });
+  const [data, setData] = useState<any>(() => {
+    const cached = localStorage.getItem('cachedBoardData');
+    return cached ? JSON.parse(cached) : { currentProject: null, allProjects: [] };
+  });
   const [user, setUser] = useState<any>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
   
   const [newTaskContent, setNewTaskContent] = useState('');
   const [addingToList, setAddingToList] = useState<string | null>(null);
@@ -59,10 +63,12 @@ export default function Board() {
       const url = projectId 
         ? (import.meta.env.VITE_API_URL || 'http://localhost:5000') + `/api/board?projectId=${projectId}`
         : (import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board';
+      setIsSyncing(true);
       const res = await axios.get(url, {
         headers: { Authorization: `Bearer ${token}` }
       });
       setData(res.data);
+      localStorage.setItem('cachedBoardData', JSON.stringify(res.data));
     } catch (err) {
       console.error(err);
       if (axios.isAxiosError(err) && err.response?.status === 401) {
@@ -70,6 +76,8 @@ export default function Board() {
         localStorage.removeItem('user');
         navigate('/login');
       }
+    } finally {
+      setIsSyncing(false);
     }
   };
 
@@ -192,20 +200,31 @@ export default function Board() {
       setIsAddingList(false);
       return;
     }
+    
+    const tempId = `temp-list-${Date.now()}`;
+    const newList = { id: tempId, title: newListTitle, projectId: data.currentProject.id, tasks: [], order: data.currentProject.lists.length };
+    
+    const updatedData = { ...data, currentProject: { ...data.currentProject, lists: [...data.currentProject.lists, newList] } };
+    setData(updatedData);
+    localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
+    
+    const titleToSave = newListTitle;
+    setNewListTitle('');
+    setIsAddingList(false);
+    
     try {
       const token = localStorage.getItem('token');
       await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/list', {
+        id: tempId,
         projectId: data.currentProject.id,
-        title: newListTitle
+        title: titleToSave
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      setNewListTitle('');
-      setIsAddingList(false);
-      fetchBoardData(data.currentProject.id);
-      toast.success('Đã thêm danh sách!');
+      // Optionally fetchBoardData(data.currentProject.id); but we are optimistic
     } catch (err) {
       toast.error('Lỗi thêm danh sách!');
+      setData(data); // revert
     }
   };
 
@@ -216,15 +235,20 @@ export default function Board() {
       message: "Bạn có chắc chắn muốn xóa danh sách này cùng toàn bộ thẻ bên trong?",
       onConfirm: async () => {
         setConfirmState({ isOpen: false });
+        
+        const newLists = data.currentProject.lists.filter((l: any) => l.id !== listId);
+        const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
+        setData(updatedData);
+        localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
+
         try {
           const token = localStorage.getItem('token');
           await axios.delete((import.meta.env.VITE_API_URL || 'http://localhost:5000') + `/api/board/list/${listId}`, {
             headers: { Authorization: `Bearer ${token}` }
           });
-          fetchBoardData(data.currentProject.id);
-          toast.success('Đã xóa danh sách!');
         } catch (err) {
           toast.error('Lỗi xóa danh sách!');
+          setData(data); // revert
         }
       }
     });
@@ -235,20 +259,36 @@ export default function Board() {
       setAddingToList(null);
       return;
     }
+    
+    const tempId = `temp-task-${Date.now()}`;
+    const newTask = { id: tempId, content: newTaskContent, listId, createdAt: new Date().toISOString() };
+    
+    const newLists = data.currentProject.lists.map((list: any) => {
+      if (list.id === listId) {
+        return { ...list, tasks: [...list.tasks, newTask] };
+      }
+      return list;
+    });
+    const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
+    setData(updatedData);
+    localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
+    
+    const contentToSave = newTaskContent;
+    setNewTaskContent('');
+    setAddingToList(null);
+
     try {
       const token = localStorage.getItem('token');
       await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/task', {
+        id: tempId,
         listId,
-        content: newTaskContent
+        content: contentToSave
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      setNewTaskContent('');
-      setAddingToList(null);
-      fetchBoardData(data.currentProject.id);
-      toast.success('Đã thêm thẻ!');
     } catch (err) {
       toast.error('Lỗi thêm thẻ!');
+      setData(data); // revert
     }
   };
 
@@ -259,15 +299,22 @@ export default function Board() {
       message: "Thẻ này sẽ bị xóa vĩnh viễn khỏi danh sách. Tiếp tục?",
       onConfirm: async () => {
         setConfirmState({ isOpen: false });
+        
+        const newLists = data.currentProject.lists.map((list: any) => {
+          return { ...list, tasks: list.tasks.filter((t: any) => t.id !== taskId) };
+        });
+        const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
+        setData(updatedData);
+        localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
+
         try {
           const token = localStorage.getItem('token');
           await axios.delete((import.meta.env.VITE_API_URL || 'http://localhost:5000') + `/api/board/task/${taskId}`, {
             headers: { Authorization: `Bearer ${token}` }
           });
-          fetchBoardData(data.currentProject.id);
-          toast.success('Đã xóa thẻ!');
         } catch (err) {
           toast.error('Lỗi xóa thẻ!');
+          setData(data); // revert
         }
       }
     });
@@ -337,6 +384,17 @@ export default function Board() {
         </div>
         
         <div className="nav-right">
+          {isSyncing ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
+              <div className="pulse-dot bg-yellow-500" style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#eab308' }}></div>
+              <span className="hide-on-mobile">Đang đồng bộ...</span>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#10b981' }}>
+              <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#10b981' }}></div>
+              <span className="hide-on-mobile">Đã đồng bộ</span>
+            </div>
+          )}
           <button className="icon-btn" onClick={() => setShowSocialDrawer(true)}>
             <Bell size={20} />
           </button>
