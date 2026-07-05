@@ -18,8 +18,13 @@ export default function Board() {
   const navigate = useNavigate();
   const { id: routeProjectId } = useParams();
   const [data, setData] = useState<any>(() => {
-    const cached = localStorage.getItem('cachedBoardData');
-    return cached ? JSON.parse(cached) : { currentProject: null, allProjects: [] };
+    // Initial load: we don't have routeProjectId yet in the useState initializer if we want to be safe, 
+    // but actually we do from useParams().
+    const cached = localStorage.getItem(`cachedBoardData_${routeProjectId || 'default'}`);
+    if (cached) return JSON.parse(cached);
+    // fallback to general cache if specific not found
+    const generalCached = localStorage.getItem('cachedBoardData');
+    return generalCached ? JSON.parse(generalCached) : { currentProject: null, allProjects: [] };
   });
   const [user, setUser] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -68,6 +73,9 @@ export default function Board() {
         headers: { Authorization: `Bearer ${token}` }
       });
       setData(res.data);
+      const cacheKey = projectId ? `cachedBoardData_${projectId}` : 'cachedBoardData_default';
+      localStorage.setItem(cacheKey, JSON.stringify(res.data));
+      // also update general cache as backup
       localStorage.setItem('cachedBoardData', JSON.stringify(res.data));
     } catch (err) {
       console.error(err);
@@ -161,7 +169,11 @@ export default function Board() {
         if (list.id === sourceList.id) return { ...list, tasks: newTasks };
         return list;
       });
-      setData({ ...data, currentProject: { ...currentProject, lists: newLists } });
+      const updatedData = { ...data, currentProject: { ...currentProject, lists: newLists } };
+      setData(updatedData);
+      const cacheKey = currentProject.id ? `cachedBoardData_${currentProject.id}` : 'cachedBoardData_default';
+      localStorage.setItem(cacheKey, JSON.stringify(updatedData));
+      localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
     } else {
       const sourceTasks = Array.from(sourceList.tasks);
       const destTasks = Array.from(destList.tasks);
@@ -173,7 +185,11 @@ export default function Board() {
         if (list.id === destList.id) return { ...list, tasks: destTasks };
         return list;
       });
-      setData({ ...data, currentProject: { ...currentProject, lists: newLists } });
+      const updatedData = { ...data, currentProject: { ...currentProject, lists: newLists } };
+      setData(updatedData);
+      const cacheKey = currentProject.id ? `cachedBoardData_${currentProject.id}` : 'cachedBoardData_default';
+      localStorage.setItem(cacheKey, JSON.stringify(updatedData));
+      localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
     }
 
     try {
@@ -206,6 +222,8 @@ export default function Board() {
     
     const updatedData = { ...data, currentProject: { ...data.currentProject, lists: [...data.currentProject.lists, newList] } };
     setData(updatedData);
+    const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
+    localStorage.setItem(cacheKey, JSON.stringify(updatedData));
     localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
     
     const titleToSave = newListTitle;
@@ -239,6 +257,8 @@ export default function Board() {
         const newLists = data.currentProject.lists.filter((l: any) => l.id !== listId);
         const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
         setData(updatedData);
+        const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
+        localStorage.setItem(cacheKey, JSON.stringify(updatedData));
         localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
 
         try {
@@ -271,6 +291,8 @@ export default function Board() {
     });
     const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
     setData(updatedData);
+    const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
+    localStorage.setItem(cacheKey, JSON.stringify(updatedData));
     localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
     
     const contentToSave = newTaskContent;
@@ -305,6 +327,8 @@ export default function Board() {
         });
         const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
         setData(updatedData);
+        const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
+        localStorage.setItem(cacheKey, JSON.stringify(updatedData));
         localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
 
         try {
