@@ -259,7 +259,8 @@ body {
 }
 
 .list-wrapper {
-  width: 340px;
+  width: var(--list-width, 340px);
+  position: relative;
   flex-shrink: 0;
   max-height: 100%;
   display: flex;
@@ -619,7 +620,7 @@ body {
 
   .list-wrapper {
     width: 85vw;
-    max-width: 340px;
+    max-width: var(--list-width, 340px);
   }
 
   .drawer-content {

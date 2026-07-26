@@ -49,6 +49,32 @@ export default function Board() {
   const [promptState, setPromptState] = useState<any>({ isOpen: false });
   const [historyTask, setHistoryTask] = useState<any>(null);
 
+  const [listWidths, setListWidths] = useState<Record<string, number>>(() => {
+    const saved = localStorage.getItem('listWidths');
+    return saved ? JSON.parse(saved) : {};
+  });
+  const [resizingState, setResizingState] = useState<{ id: string, startX: number, startWidth: number } | null>(null);
+
+  useEffect(() => {
+    if (!resizingState) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const deltaX = e.clientX - resizingState.startX;
+      const newWidth = Math.max(250, resizingState.startWidth + deltaX);
+      setListWidths(prev => {
+        const updated = { ...prev, [resizingState.id]: newWidth };
+        localStorage.setItem('listWidths', JSON.stringify(updated));
+        return updated;
+      });
+    };
+    const handleMouseUp = () => setResizingState(null);
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [resizingState]);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -534,7 +560,11 @@ export default function Board() {
         <DragDropContext onDragEnd={onDragEnd}>
           <div className="lists-container">
             {data.currentProject?.lists?.map((list: any) => (
-              <div key={list.id} className="list-wrapper">
+              <div 
+                key={list.id} 
+                className="list-wrapper"
+                style={{ '--list-width': `${listWidths[list.id] || 340}px` } as React.CSSProperties}
+              >
                 <div className="list-content">
                   <div className="list-header">
                     <h2>{list.title}</h2>
@@ -646,6 +676,21 @@ export default function Board() {
                     )}
                   </div>
                 </div>
+                <div
+                  style={{
+                    position: 'absolute',
+                    right: -10,
+                    top: 0,
+                    bottom: 0,
+                    width: '20px',
+                    cursor: 'col-resize',
+                    zIndex: 10
+                  }}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setResizingState({ id: list.id, startX: e.clientX, startWidth: listWidths[list.id] || 340 });
+                  }}
+                />
               </div>
             ))}
             
