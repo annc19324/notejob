@@ -76,13 +76,12 @@ export default function SettingsModal({ user, onClose, onUpdate }: { user: any, 
               </select>
             </div>
             <div className="form-group">
-              <label className="form-label">Cỡ chữ thẻ</label>
-              <select className="form-input" value={uiSettings.fontSize || '14px'} onChange={e => updateUiSetting('fontSize', e.target.value)}>
-                <option value="12px">Nhỏ (12px)</option>
-                <option value="14px">Vừa (14px)</option>
-                <option value="16px">Lớn (16px)</option>
-                <option value="18px">Rất Lớn (18px)</option>
-              </select>
+              <label className="form-label">Cỡ chữ thẻ: {uiSettings.fontSize || '14px'}</label>
+              <input type="range" min="10" max="24" value={parseInt(uiSettings.fontSize || '14')} onChange={e => updateUiSetting('fontSize', `${e.target.value}px`)} style={{ width: '100%' }} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Chiều cao thẻ tối thiểu: {uiSettings.cardMinHeight || 'Mặc định'}</label>
+              <input type="range" min="20" max="200" step="10" value={parseInt(uiSettings.cardMinHeight || '20')} onChange={e => updateUiSetting('cardMinHeight', `${e.target.value}px`)} style={{ width: '100%' }} />
             </div>
             <div className="form-group">
               <label className="form-label">Độ bo góc thẻ</label>

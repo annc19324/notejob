@@ -12,8 +12,8 @@ import { useEffect } from 'react';
 export const applyUiSettings = () => {
   const settings = JSON.parse(localStorage.getItem('uiSettings') || '{}');
   const root = document.documentElement;
-  
   if (settings.fontSize) root.style.setProperty('--card-font-size', settings.fontSize);
+  if (settings.cardMinHeight) root.style.setProperty('--card-min-height', settings.cardMinHeight);
   if (settings.fontFamily) root.style.setProperty('--main-font', settings.fontFamily);
   if (settings.borderRadius) root.style.setProperty('--card-border-radius', settings.borderRadius);
   if (settings.primaryColor) root.style.setProperty('--primary', settings.primaryColor);
