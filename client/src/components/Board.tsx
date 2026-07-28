@@ -185,6 +185,8 @@ export default function Board() {
 
     if (!sourceList || !destList) return;
 
+    let updatedData;
+    
     if (source.droppableId === destination.droppableId) {
       const newTasks = Array.from(sourceList.tasks);
       const [removed] = newTasks.splice(source.index, 1);
@@ -195,7 +197,7 @@ export default function Board() {
         if (list.id === sourceList.id) return { ...list, tasks: newTasks };
         return list;
       });
-      const updatedData = { ...data, currentProject: { ...currentProject, lists: newLists } };
+      updatedData = { ...data, currentProject: { ...currentProject, lists: newLists } };
       setData(updatedData);
       const cacheKey = currentProject.id ? `cachedBoardData_${currentProject.id}` : 'cachedBoardData_default';
       localStorage.setItem(cacheKey, JSON.stringify(updatedData));
@@ -216,7 +218,7 @@ export default function Board() {
         if (list.id === destList.id) return { ...list, tasks: destTasks };
         return list;
       });
-      const updatedData = { ...data, currentProject: { ...currentProject, lists: newLists } };
+      updatedData = { ...data, currentProject: { ...currentProject, lists: newLists } };
       setData(updatedData);
       const cacheKey = currentProject.id ? `cachedBoardData_${currentProject.id}` : 'cachedBoardData_default';
       localStorage.setItem(cacheKey, JSON.stringify(updatedData));
@@ -225,12 +227,15 @@ export default function Board() {
 
     try {
       const token = localStorage.getItem('token');
+      const sList = updatedData.currentProject.lists.find((l: any) => l.id === source.droppableId);
+      const dList = updatedData.currentProject.lists.find((l: any) => l.id === destination.droppableId);
+      
       await axios.put((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/task/move', {
         taskId: draggableId,
         sourceListId: source.droppableId,
         destListId: destination.droppableId,
-        sourceIndex: source.index,
-        destIndex: destination.index
+        sourceTaskIds: sList?.tasks.map((t: any) => t.id) || [],
+        destTaskIds: dList?.tasks.map((t: any) => t.id) || []
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -340,15 +345,15 @@ export default function Board() {
 
     try {
       const token = localStorage.getItem('token');
-      await Promise.all(newTasks.map(task => 
-        axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/task', {
+      for (const task of newTasks) {
+        await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/task', {
           id: task.id,
           listId,
           content: task.content
         }, {
           headers: { Authorization: `Bearer ${token}` }
-        })
-      ));
+        });
+      }
     } catch (err) {
       toast.error('Lỗi lưu thẻ!');
       setData(data); // revert

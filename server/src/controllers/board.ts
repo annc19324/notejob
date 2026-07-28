@@ -42,8 +42,8 @@ export const getBoardData = async (req: AuthRequest, res: Response) => {
         where: { id: projectId, userId },
         include: {
           lists: {
-            orderBy: { order: 'asc' },
-            include: { tasks: { orderBy: { order: 'asc' }, include: { activities: { orderBy: { createdAt: 'desc' } } } } }
+            orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+            include: { tasks: { orderBy: [{ order: 'asc' }, { createdAt: 'asc' }], include: { activities: { orderBy: { createdAt: 'desc' } } } } }
           }
         }
       });
@@ -55,8 +55,8 @@ export const getBoardData = async (req: AuthRequest, res: Response) => {
         orderBy: { createdAt: 'asc' },
         include: {
           lists: {
-            orderBy: { order: 'asc' },
-            include: { tasks: { orderBy: { order: 'asc' }, include: { activities: { orderBy: { createdAt: 'desc' } } } } }
+            orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
+            include: { tasks: { orderBy: [{ order: 'asc' }, { createdAt: 'asc' }], include: { activities: { orderBy: { createdAt: 'desc' } } } } }
           }
         }
       });
@@ -122,28 +122,32 @@ export const createTask = async (req: AuthRequest, res: Response) => {
 
 export const moveTask = async (req: AuthRequest, res: Response) => {
   try {
-    const { taskId, sourceListId, destListId, sourceIndex, destIndex } = req.body;
+    const { taskId, sourceListId, destListId, sourceTaskIds, destTaskIds } = req.body;
     
     await prisma.$transaction(async (tx) => {
+      // Temporarily assign moved task to new list
       await tx.task.update({
         where: { id: taskId },
-        data: { listId: destListId, order: -1 }
+        data: { listId: destListId }
       });
 
-      await tx.task.updateMany({
-        where: { listId: sourceListId, order: { gt: sourceIndex } },
-        data: { order: { decrement: 1 } }
-      });
+      if (sourceTaskIds && Array.isArray(sourceTaskIds)) {
+        for (let i = 0; i < sourceTaskIds.length; i++) {
+          await tx.task.update({
+            where: { id: sourceTaskIds[i] },
+            data: { order: i }
+          });
+        }
+      }
 
-      await tx.task.updateMany({
-        where: { listId: destListId, order: { gte: destIndex } },
-        data: { order: { increment: 1 } }
-      });
-
-      await tx.task.update({
-        where: { id: taskId },
-        data: { order: destIndex }
-      });
+      if (sourceListId !== destListId && destTaskIds && Array.isArray(destTaskIds)) {
+        for (let i = 0; i < destTaskIds.length; i++) {
+          await tx.task.update({
+            where: { id: destTaskIds[i] },
+            data: { order: i }
+          });
+        }
+      }
       
       if (sourceListId !== destListId) {
         const destList = await tx.list.findUnique({ where: { id: destListId } });
