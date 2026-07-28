@@ -336,7 +336,21 @@ export default function Board() {
     const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
     localStorage.setItem(cacheKey, JSON.stringify(updatedData));
     localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
-    
+    setNewTaskContents(prev => ({ ...prev, [listId]: '' }));
+
+    try {
+      const token = localStorage.getItem('token');
+      await Promise.all(newTasks.map(task => 
+        axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/task', {
+          id: task.id,
+          listId,
+          content: task.content
+        }, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+      ));
+    } catch (err) {
+      toast.error('Lỗi lưu thẻ!');
       setData(data); // revert
     }
   };
