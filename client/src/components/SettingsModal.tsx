@@ -65,6 +65,17 @@ export default function SettingsModal({ user, onClose, onUpdate }: { user: any, 
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div className="form-group">
+              <label className="form-label">Kiểu chữ (Font)</label>
+              <select className="form-input" value={uiSettings.fontFamily || "'Inter', sans-serif"} onChange={e => updateUiSetting('fontFamily', e.target.value)}>
+                <option value="'Inter', sans-serif">Inter (Mặc định)</option>
+                <option value="'Roboto', sans-serif">Roboto</option>
+                <option value="'Arial', sans-serif">Arial</option>
+                <option value="'Times New Roman', serif">Times New Roman</option>
+                <option value="'Courier New', monospace">Courier New</option>
+                <option value="'Comic Sans MS', cursive, sans-serif">Comic Sans (Vui nhộn)</option>
+              </select>
+            </div>
+            <div className="form-group">
               <label className="form-label">Cỡ chữ thẻ</label>
               <select className="form-input" value={uiSettings.fontSize || '14px'} onChange={e => updateUiSetting('fontSize', e.target.value)}>
                 <option value="12px">Nhỏ (12px)</option>
