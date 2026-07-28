@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
-import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Pencil, Bell, Shield, Copy, History } from 'lucide-react';
+import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Pencil, Bell, Shield, History } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -585,7 +585,14 @@ export default function Board() {
                                 {...provided.dragHandleProps}
                                 style={{ ...provided.draggableProps.style }}
                               >
-                                <div className="task-card">
+                                <div 
+                                  className="task-card"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(task.content);
+                                    toast.success('Đã sao chép nội dung!');
+                                  }}
+                                  title="Nhấn để sao chép"
+                                >
                                   <span style={{ minWidth: 0, wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{task.content}</span>
                                 </div>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', padding: '0 4px' }}>
@@ -604,16 +611,6 @@ export default function Board() {
                                           }}
                                         />
                                       </span>
-                                    <Copy 
-                                      size={16} 
-                                      color="var(--text-muted)" 
-                                      style={{ cursor: 'pointer', opacity: 0.7 }} 
-                                      onClick={(e) => { 
-                                        e.stopPropagation(); 
-                                        navigator.clipboard.writeText(task.content);
-                                        toast.success('Đã sao chép!');
-                                      }}
-                                    />
                                     <Trash2 
                                       size={16} 
                                       color="var(--text-muted)" 

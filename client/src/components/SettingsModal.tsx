@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
+import { applyUiSettings } from '../App';
 
 export default function SettingsModal({ user, onClose, onUpdate }: { user: any, onClose: () => void, onUpdate: (user: any) => void }) {
   const [activeTab, setActiveTab] = useState<'account' | 'appearance'>('account');
@@ -29,8 +30,7 @@ export default function SettingsModal({ user, onClose, onUpdate }: { user: any, 
     const newSettings = { ...uiSettings, [key]: value };
     setUiSettings(newSettings);
     localStorage.setItem('uiSettings', JSON.stringify(newSettings));
-    // Apply immediately using the global helper if available, or just reload/dispatch
-    window.location.reload(); // Simple approach to apply settings
+    applyUiSettings();
   };
 
   return (
@@ -113,7 +113,6 @@ export default function SettingsModal({ user, onClose, onUpdate }: { user: any, 
                 ))}
               </div>
             </div>
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Thay đổi giao diện sẽ tự động tải lại trang.</p>
           </div>
         )}
       </div>
