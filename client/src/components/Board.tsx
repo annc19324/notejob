@@ -28,8 +28,7 @@ export default function Board() {
   const [user, setUser] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   
-  const [newTaskContent, setNewTaskContent] = useState('');
-  const [addingToList, setAddingToList] = useState<string | null>(null);
+  const [newTaskContents, setNewTaskContents] = useState<Record<string, string>>({});
   
   const [newListTitle, setNewListTitle] = useState('');
   const [isAddingList, setIsAddingList] = useState(false);
@@ -307,48 +306,37 @@ export default function Board() {
   };
 
   const handleAddTask = async (listId: string) => {
-    if (!newTaskContent.trim()) {
-      setAddingToList(null);
-      return;
-    }
+    const content = (newTaskContents[listId] || '').trim();
+    if (!content) return;
     
-    const tempId = `temp-task-${Date.now()}`;
-    const newTask = { 
-      id: tempId, 
-      content: newTaskContent, 
-      listId, 
-      createdAt: new Date().toISOString(), 
-      updatedAt: new Date().toISOString(),
-      activities: [{ id: Date.now().toString(), content: 'Đã tạo thẻ', createdAt: new Date().toISOString() }]
-    };
+    // Split by multiple newlines for bulk insert
+    const parts = content.split(/\n\s*\n/).filter(p => p.trim());
+    
+    const newTasks = parts.map((part, index) => {
+      const tempId = `temp-task-${Date.now()}-${index}`;
+      return { 
+        id: tempId, 
+        content: part.trim(), 
+        listId, 
+        createdAt: new Date().toISOString(), 
+        updatedAt: new Date().toISOString(),
+        activities: [{ id: Date.now().toString() + index, content: 'Đã tạo thẻ', createdAt: new Date().toISOString() }]
+      };
+    });
     
     const newLists = data.currentProject.lists.map((list: any) => {
       if (list.id === listId) {
-        return { ...list, tasks: [...list.tasks, newTask] };
+        return { ...list, tasks: [...(list.tasks || []), ...newTasks] };
       }
       return list;
     });
+    
     const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
     setData(updatedData);
     const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
     localStorage.setItem(cacheKey, JSON.stringify(updatedData));
     localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
     
-    const contentToSave = newTaskContent;
-    setNewTaskContent('');
-    setAddingToList(null);
-
-    try {
-      const token = localStorage.getItem('token');
-      await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/task', {
-        id: tempId,
-        listId,
-        content: contentToSave
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-    } catch (err) {
-      toast.error('Lỗi thêm thẻ!');
       setData(data); // revert
     }
   };
@@ -458,6 +446,9 @@ export default function Board() {
               <span className="hide-on-mobile">Đã đồng bộ</span>
             </div>
           )}
+          <button className="icon-btn" onClick={() => setShowSettings(true)} title="Cài đặt giao diện & hệ thống">
+            <Settings size={20} />
+          </button>
           <button className="icon-btn" onClick={() => setShowSocialDrawer(true)}>
             <Bell size={20} />
           </button>
@@ -590,41 +581,43 @@ export default function Board() {
                                 {...provided.dragHandleProps}
                                 style={{ ...provided.draggableProps.style }}
                               >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
-                                  <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word' }}>{task.content}</span>
-                                  <div style={{ display: 'flex', gap: '4px', alignItems: 'center', flexShrink: 0 }}>
-                                      <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
-                                        <History 
-                                          size={14} 
-                                          color="var(--text-muted)" 
-                                          style={{ cursor: 'pointer', opacity: 0.7 }} 
-                                          onClick={(e) => { 
-                                            e.stopPropagation(); 
-                                            setHistoryTask(task);
-                                          }}
-                                        />
-                                      </span>
-                                    <Copy 
-                                      size={14} 
-                                      color="var(--text-muted)" 
-                                      style={{ cursor: 'pointer', opacity: 0.7 }} 
-                                      onClick={(e) => { 
-                                        e.stopPropagation(); 
-                                        navigator.clipboard.writeText(task.content);
-                                        toast.success('Đã sao chép!');
-                                      }}
-                                    />
-                                    <Trash2 
-                                      size={14} 
-                                      color="var(--error)" 
-                                      style={{ cursor: 'pointer', opacity: 0.5 }} 
-                                      onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
-                                    />
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                  <span style={{ flex: 1, minWidth: 0, wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{task.content}</span>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+                                    <span className="task-card-time" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                        {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
+                                    </span>
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+                                        <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
+                                          <History 
+                                            size={16} 
+                                            color="var(--text-muted)" 
+                                            style={{ cursor: 'pointer', opacity: 0.7 }} 
+                                            onClick={(e) => { 
+                                              e.stopPropagation(); 
+                                              setHistoryTask(task);
+                                            }}
+                                          />
+                                        </span>
+                                      <Copy 
+                                        size={16} 
+                                        color="var(--text-muted)" 
+                                        style={{ cursor: 'pointer', opacity: 0.7 }} 
+                                        onClick={(e) => { 
+                                          e.stopPropagation(); 
+                                          navigator.clipboard.writeText(task.content);
+                                          toast.success('Đã sao chép!');
+                                        }}
+                                      />
+                                      <Trash2 
+                                        size={16} 
+                                        color="var(--error)" 
+                                        style={{ cursor: 'pointer', opacity: 0.5 }} 
+                                        onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
+                                      />
+                                    </div>
                                   </div>
                                 </div>
-                                <span className="task-card-time">
-                                    {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
-                                </span>
                               </div>
                             )}
                           </Draggable>
@@ -634,45 +627,38 @@ export default function Board() {
                     )}
                   </Droppable>
 
-                  <div className="list-footer">
-                    {addingToList === list.id ? (
-                      <div className="add-task-form" style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>
-                        <input 
-                          type="text" 
-                          autoFocus
-                          value={newTaskContent}
-                          onChange={(e) => setNewTaskContent(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleAddTask(list.id);
-                            if (e.key === 'Escape') setAddingToList(null);
-                          }}
-                          placeholder="Nhập tiêu đề thẻ..."
-                          style={{
-                            padding: '8px', 
-                            borderRadius: '4px', 
-                            border: '1px solid var(--primary)', 
-                            background: 'var(--bg-dark)', 
-                            color: 'var(--text-main)'
-                          }}
-                        />
-                        <div style={{display: 'flex', gap: '8px'}}>
-                          <button 
-                            onClick={() => handleAddTask(list.id)}
-                            style={{background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer'}}
-                          >Thêm thẻ</button>
-                          <button 
-                            onClick={() => setAddingToList(null)}
-                            style={{background: 'transparent', color: 'var(--text-muted)', border: 'none', cursor: 'pointer'}}
-                          >Hủy</button>
-                        </div>
+                  <div className="list-footer" style={{ padding: '8px', borderTop: '1px solid var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
+                    <textarea 
+                      value={newTaskContents[list.id] || ''}
+                      onChange={(e) => setNewTaskContents(prev => ({ ...prev, [list.id]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleAddTask(list.id);
+                        }
+                      }}
+                      placeholder="Nhập nội dung thẻ... (Shift+Enter để xuống dòng, dán nhiều thẻ cách nhau bằng dòng trống)"
+                      style={{
+                        width: '100%',
+                        minHeight: '60px',
+                        padding: '8px', 
+                        borderRadius: '4px', 
+                        border: '1px solid var(--border-color)', 
+                        background: 'var(--bg-dark)', 
+                        color: 'var(--text-main)',
+                        resize: 'vertical',
+                        outline: 'none',
+                        fontFamily: 'inherit',
+                        fontSize: '13px'
+                      }}
+                    />
+                    {(newTaskContents[list.id] || '').trim().length > 0 && (
+                      <div style={{display: 'flex', gap: '8px', marginTop: '8px'}}>
+                        <button 
+                          onClick={() => handleAddTask(list.id)}
+                          style={{background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer', width: '100%', fontWeight: 'bold'}}
+                        >Thêm thẻ</button>
                       </div>
-                    ) : (
-                      <button className="add-task-btn" onClick={() => {
-                        setAddingToList(list.id);
-                        setNewTaskContent('');
-                      }}>
-                        <Plus size={16} /> Thêm thẻ
-                      </button>
                     )}
                   </div>
                 </div>

@@ -3,8 +3,13 @@ import axios from 'axios';
 import toast from 'react-hot-toast';
 
 export default function SettingsModal({ user, onClose, onUpdate }: { user: any, onClose: () => void, onUpdate: (user: any) => void }) {
+  const [activeTab, setActiveTab] = useState<'account' | 'appearance'>('account');
   const [fullName, setFullName] = useState(user.fullName || '');
   const [username, setUsername] = useState(user.username || '');
+
+  const [uiSettings, setUiSettings] = useState(() => {
+    return JSON.parse(localStorage.getItem('uiSettings') || '{}');
+  });
 
   const handleSave = async () => {
     try {
@@ -20,22 +25,87 @@ export default function SettingsModal({ user, onClose, onUpdate }: { user: any, 
     }
   };
 
+  const updateUiSetting = (key: string, value: any) => {
+    const newSettings = { ...uiSettings, [key]: value };
+    setUiSettings(newSettings);
+    localStorage.setItem('uiSettings', JSON.stringify(newSettings));
+    // Apply immediately using the global helper if available, or just reload/dispatch
+    window.location.reload(); // Simple approach to apply settings
+  };
+
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={e => e.stopPropagation()}>
-        <h2>Cài đặt tài khoản</h2>
-        <div className="form-group">
-          <label className="form-label">Họ và tên</label>
-          <input className="form-input" value={fullName} onChange={e => setFullName(e.target.value)} />
+      <div className="modal-content" onClick={e => e.stopPropagation()} style={{ width: '500px' }}>
+        <div style={{ display: 'flex', gap: '16px', marginBottom: '24px', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px' }}>
+          <button 
+            style={{ background: 'none', border: 'none', fontSize: '16px', fontWeight: 'bold', color: activeTab === 'account' ? 'var(--primary)' : 'var(--text-muted)', cursor: 'pointer' }}
+            onClick={() => setActiveTab('account')}
+          >Tài khoản</button>
+          <button 
+            style={{ background: 'none', border: 'none', fontSize: '16px', fontWeight: 'bold', color: activeTab === 'appearance' ? 'var(--primary)' : 'var(--text-muted)', cursor: 'pointer' }}
+            onClick={() => setActiveTab('appearance')}
+          >Giao diện</button>
         </div>
-        <div className="form-group">
-          <label className="form-label">Tên người dùng</label>
-          <input className="form-input" value={username} onChange={e => setUsername(e.target.value)} />
-        </div>
-        <div style={{ display: 'flex', gap: '8px', marginTop: '16px' }}>
-          <button className="form-button" onClick={handleSave}>Lưu thay đổi</button>
-          <button className="form-button" style={{ background: 'transparent', color: 'var(--text-main)', border: '1px solid var(--border-color)' }} onClick={onClose}>Hủy</button>
-        </div>
+
+        {activeTab === 'account' ? (
+          <>
+            <div className="form-group">
+              <label className="form-label">Họ và tên</label>
+              <input className="form-input" value={fullName} onChange={e => setFullName(e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Tên người dùng</label>
+              <input className="form-input" value={username} onChange={e => setUsername(e.target.value)} />
+            </div>
+            <div style={{ display: 'flex', gap: '8px', marginTop: '16px' }}>
+              <button className="form-button" onClick={handleSave}>Lưu thay đổi</button>
+              <button className="form-button" style={{ background: 'transparent', color: 'var(--text-main)', border: '1px solid var(--border-color)' }} onClick={onClose}>Hủy</button>
+            </div>
+          </>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div className="form-group">
+              <label className="form-label">Cỡ chữ thẻ</label>
+              <select className="form-input" value={uiSettings.fontSize || '14px'} onChange={e => updateUiSetting('fontSize', e.target.value)}>
+                <option value="12px">Nhỏ (12px)</option>
+                <option value="14px">Vừa (14px)</option>
+                <option value="16px">Lớn (16px)</option>
+                <option value="18px">Rất Lớn (18px)</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Độ bo góc thẻ</label>
+              <select className="form-input" value={uiSettings.borderRadius || '8px'} onChange={e => updateUiSetting('borderRadius', e.target.value)}>
+                <option value="0px">Vuông (0px)</option>
+                <option value="4px">Bo nhẹ (4px)</option>
+                <option value="8px">Bo vừa (8px)</option>
+                <option value="12px">Bo tròn (12px)</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <input type="checkbox" checked={uiSettings.compactMode || false} onChange={e => updateUiSetting('compactMode', e.target.checked)} />
+                Chế độ nén (Giảm khoảng trống)
+              </label>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Màu chủ đạo</label>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {['#4F46E5', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'].map(color => (
+                  <div 
+                    key={color} 
+                    onClick={() => updateUiSetting('primaryColor', color)}
+                    style={{ 
+                      width: '30px', height: '30px', borderRadius: '50%', backgroundColor: color, 
+                      cursor: 'pointer', border: uiSettings.primaryColor === color ? '2px solid white' : 'none' 
+                    }} 
+                  />
+                ))}
+              </div>
+            </div>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Thay đổi giao diện sẽ tự động tải lại trang.</p>
+          </div>
+        )}
       </div>
     </div>
   );
