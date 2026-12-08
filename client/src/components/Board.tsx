@@ -1,35 +1,47 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
-import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Pencil, Bell, Shield, History } from 'lucide-react';
+import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Users, Pencil, Bell, Shield, History } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import SettingsModal from './SettingsModal';
 import InviteModal from './InviteModal';
+import MembersModal from './MembersModal';
 import WorkspaceModal from './WorkspaceModal';
 import PromptModal from './PromptModal';
 import ConfirmModal from './ConfirmModal';
 import SocialDrawer from './SocialDrawer';
 import AdminModal from './AdminModal';
+import PresenceBar from './PresenceBar';
+import { useCollaboration, notifyAuthChanged } from '../context/CollaborationContext';
 import { format } from 'date-fns';
 
 export default function Board() {
   const navigate = useNavigate();
   const { id: routeProjectId } = useParams();
+  const {
+    mySocketId,
+    sameRoutePeers,
+    setPageContext,
+    emitDragState,
+    emitTypingState,
+    emitScrollSync,
+    notifyProfileUpdated,
+    subscribeBoardUpdate,
+    subscribeProjectsUpdate,
+  } = useCollaboration();
+
   const [data, setData] = useState<any>(() => {
-    // Initial load: we don't have routeProjectId yet in the useState initializer if we want to be safe, 
-    // but actually we do from useParams().
     const cached = localStorage.getItem(`cachedBoardData_${routeProjectId || 'default'}`);
     if (cached) return JSON.parse(cached);
-    // fallback to general cache if specific not found
     const generalCached = localStorage.getItem('cachedBoardData');
     return generalCached ? JSON.parse(generalCached) : { currentProject: null, allProjects: [] };
   });
   const [user, setUser] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState(false);
-  
+
   const [newTaskContents, setNewTaskContents] = useState<Record<string, string>>({});
-  
+
   const [newListTitle, setNewListTitle] = useState('');
   const [isAddingList, setIsAddingList] = useState(false);
 
@@ -40,10 +52,11 @@ export default function Board() {
   // Modal states
   const [showSettings, setShowSettings] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showMembersModal, setShowMembersModal] = useState(false);
   const [showWorkspaceModal, setShowWorkspaceModal] = useState(false);
   const [showSocialDrawer, setShowSocialDrawer] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
-  
+
   const [confirmState, setConfirmState] = useState<any>({ isOpen: false });
   const [promptState, setPromptState] = useState<any>({ isOpen: false });
   const [historyTask, setHistoryTask] = useState<any>(null);
@@ -76,6 +89,34 @@ export default function Board() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const fetchBoardData = useCallback(async (projectId?: string, silent = false) => {
+    try {
+      const token = localStorage.getItem('token');
+      if (!token) return;
+      const url = projectId
+        ? (import.meta.env.VITE_API_URL || 'http://localhost:5000') + `/api/board?projectId=${projectId}`
+        : (import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board';
+      if (!silent) setIsSyncing(true);
+      const res = await axios.get(url, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setData(res.data);
+      const cacheKey = projectId ? `cachedBoardData_${projectId}` : 'cachedBoardData_default';
+      localStorage.setItem(cacheKey, JSON.stringify(res.data));
+      localStorage.setItem('cachedBoardData', JSON.stringify(res.data));
+    } catch (err) {
+      console.error(err);
+      if (axios.isAxiosError(err) && err.response?.status === 401) {
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+        notifyAuthChanged();
+        navigate('/login');
+      }
+    } finally {
+      if (!silent) setIsSyncing(false);
+    }
+  }, [navigate]);
+
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) {
@@ -85,36 +126,40 @@ export default function Board() {
       if (storedUser) setUser(JSON.parse(storedUser));
       fetchBoardData(routeProjectId);
     }
-  }, [navigate, routeProjectId]);
+  }, [navigate, routeProjectId, fetchBoardData]);
 
-  const fetchBoardData = async (projectId?: string) => {
-    try {
-      const token = localStorage.getItem('token');
-      const url = projectId 
-        ? (import.meta.env.VITE_API_URL || 'http://localhost:5000') + `/api/board?projectId=${projectId}`
-        : (import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board';
-      setIsSyncing(true);
-      const res = await axios.get(url, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setData(res.data);
-      const cacheKey = projectId ? `cachedBoardData_${projectId}` : 'cachedBoardData_default';
-      localStorage.setItem(cacheKey, JSON.stringify(res.data));
-      // also update general cache as backup
-      localStorage.setItem('cachedBoardData', JSON.stringify(res.data));
-    } catch (err) {
-      console.error(err);
-      if (axios.isAxiosError(err) && err.response?.status === 401) {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-        navigate('/login');
-      }
-    } finally {
-      setIsSyncing(false);
+  // Keep presence page context updated with actual project id & name
+  useEffect(() => {
+    if (data.currentProject?.id) {
+      setPageContext(data.currentProject.id, data.currentProject.name || 'Không gian làm việc');
     }
-  };
+  }, [data.currentProject?.id, data.currentProject?.name, setPageContext]);
 
+  // Real-time board sync from other tabs or other accounts on the same board
+  useEffect(() => {
+    const activeProjectId = data.currentProject?.id || routeProjectId;
+    return subscribeBoardUpdate((event) => {
+      if (event.actorSocketId && event.actorSocketId === mySocketId) return;
+      if (activeProjectId && event.projectId !== activeProjectId) return;
 
+      if (event.type === 'project:deleted') {
+        toast('Không gian làm việc này đã bị xóa', { icon: '🗑️' });
+        navigate('/');
+        return;
+      }
+
+      fetchBoardData(activeProjectId, true);
+    });
+  }, [subscribeBoardUpdate, mySocketId, data.currentProject?.id, routeProjectId, fetchBoardData, navigate]);
+
+  // Keep workspace dropdown synced when projects are created/renamed/shared
+  useEffect(() => {
+    const activeProjectId = data.currentProject?.id || routeProjectId;
+    return subscribeProjectsUpdate((event) => {
+      if (event.actorSocketId && event.actorSocketId === mySocketId) return;
+      fetchBoardData(activeProjectId, true);
+    });
+  }, [subscribeProjectsUpdate, mySocketId, data.currentProject?.id, routeProjectId, fetchBoardData]);
 
   const handleCreateWorkspace = async (name: string) => {
     try {
@@ -174,7 +219,21 @@ export default function Board() {
     });
   };
 
+  const onDragStart = (start: any) => {
+    const draggedId = start.draggableId;
+    let taskContent: string | null = null;
+    for (const list of data.currentProject?.lists || []) {
+      const found = list.tasks?.find((t: any) => t.id === draggedId);
+      if (found) {
+        taskContent = found.content;
+        break;
+      }
+    }
+    emitDragState(draggedId, taskContent);
+  };
+
   const onDragEnd = async (result: any) => {
+    emitDragState(null);
     const { destination, source, draggableId } = result;
     if (!destination) return;
     if (destination.droppableId === source.droppableId && destination.index === source.index) return;
@@ -186,7 +245,7 @@ export default function Board() {
     if (!sourceList || !destList) return;
 
     let updatedData;
-    
+
     if (source.droppableId === destination.droppableId) {
       const newTasks = Array.from(sourceList.tasks);
       const [removed] = newTasks.splice(source.index, 1);
@@ -206,8 +265,8 @@ export default function Board() {
       const sourceTasks = Array.from(sourceList.tasks);
       const destTasks = Array.from(destList.tasks);
       const [removed] = sourceTasks.splice(source.index, 1);
-      const movedTask = { 
-        ...(removed as any), 
+      const movedTask = {
+        ...(removed as any),
         updatedAt: new Date().toISOString(),
         activities: [{ id: Date.now().toString(), content: `Đã di chuyển thẻ sang: ${destList.title}`, createdAt: new Date().toISOString() }, ...((removed as any).activities || [])]
       } as any;
@@ -229,7 +288,7 @@ export default function Board() {
       const token = localStorage.getItem('token');
       const sList = updatedData.currentProject.lists.find((l: any) => l.id === source.droppableId);
       const dList = updatedData.currentProject.lists.find((l: any) => l.id === destination.droppableId);
-      
+
       await axios.put((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/task/move', {
         taskId: draggableId,
         sourceListId: source.droppableId,
@@ -241,31 +300,29 @@ export default function Board() {
       });
     } catch (err) {
       toast.error('Lỗi khi di chuyển thẻ!');
-      fetchBoardData(currentProject.id); // Revert
+      fetchBoardData(currentProject.id);
     }
   };
-
-
 
   const handleAddList = async () => {
     if (!newListTitle.trim()) {
       setIsAddingList(false);
       return;
     }
-    
+
     const tempId = `temp-list-${Date.now()}`;
     const newList = { id: tempId, title: newListTitle, projectId: data.currentProject.id, tasks: [], order: data.currentProject.lists.length };
-    
+
     const updatedData = { ...data, currentProject: { ...data.currentProject, lists: [...data.currentProject.lists, newList] } };
     setData(updatedData);
     const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
     localStorage.setItem(cacheKey, JSON.stringify(updatedData));
     localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
-    
+
     const titleToSave = newListTitle;
     setNewListTitle('');
     setIsAddingList(false);
-    
+
     try {
       const token = localStorage.getItem('token');
       await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/list', {
@@ -275,10 +332,9 @@ export default function Board() {
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      // Optionally fetchBoardData(data.currentProject.id); but we are optimistic
     } catch (err) {
       toast.error('Lỗi thêm danh sách!');
-      setData(data); // revert
+      setData(data);
     }
   };
 
@@ -289,7 +345,7 @@ export default function Board() {
       message: "Bạn có chắc chắn muốn xóa danh sách này cùng toàn bộ thẻ bên trong?",
       onConfirm: async () => {
         setConfirmState({ isOpen: false });
-        
+
         const newLists = data.currentProject.lists.filter((l: any) => l.id !== listId);
         const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
         setData(updatedData);
@@ -304,7 +360,7 @@ export default function Board() {
           });
         } catch (err) {
           toast.error('Lỗi xóa danh sách!');
-          setData(data); // revert
+          setData(data);
         }
       }
     });
@@ -313,29 +369,28 @@ export default function Board() {
   const handleAddTask = async (listId: string) => {
     const content = (newTaskContents[listId] || '').trim();
     if (!content) return;
-    
-    // Split by multiple newlines for bulk insert
+
     const parts = content.split(/\n\s*\n/).filter(p => p.trim());
-    
+
     const newTasks = parts.map((part, index) => {
       const tempId = `temp-task-${Date.now()}-${index}`;
-      return { 
-        id: tempId, 
-        content: part.trim(), 
-        listId, 
-        createdAt: new Date().toISOString(), 
+      return {
+        id: tempId,
+        content: part.trim(),
+        listId,
+        createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         activities: [{ id: Date.now().toString() + index, content: 'Đã tạo thẻ', createdAt: new Date().toISOString() }]
       };
     });
-    
+
     const newLists = data.currentProject.lists.map((list: any) => {
       if (list.id === listId) {
         return { ...list, tasks: [...(list.tasks || []), ...newTasks] };
       }
       return list;
     });
-    
+
     const updatedData = { ...data, currentProject: { ...data.currentProject, lists: newLists } };
     setData(updatedData);
     const cacheKey = data.currentProject.id ? `cachedBoardData_${data.currentProject.id}` : 'cachedBoardData_default';
@@ -356,7 +411,7 @@ export default function Board() {
       }
     } catch (err) {
       toast.error('Lỗi lưu thẻ!');
-      setData(data); // revert
+      setData(data);
     }
   };
 
@@ -377,7 +432,7 @@ export default function Board() {
       });
     } catch (err) {
       toast.error('Lỗi xóa thẻ!');
-      setData(data); // revert
+      setData(data);
     }
   };
 
@@ -392,15 +447,16 @@ export default function Board() {
     try {
       const token = localStorage.getItem('token');
       const res = await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/user/avatar', formData, {
-        headers: { 
+        headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'multipart/form-data'
         }
       });
-      
+
       const updatedUser = { ...user, avatar: res.data.avatar };
       setUser(updatedUser);
       localStorage.setItem('user', JSON.stringify(updatedUser));
+      notifyProfileUpdated({ avatar: res.data.avatar });
       toast.success('Cập nhật ảnh đại diện thành công!', { id: toastId });
     } catch (err) {
       console.error('Upload failed', err);
@@ -408,14 +464,21 @@ export default function Board() {
     }
   };
 
+  const handleCanvasScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const maxX = Math.max(1, el.scrollWidth - el.clientWidth);
+    const maxY = Math.max(1, el.scrollHeight - el.clientHeight);
+    emitScrollSync(el.scrollLeft, el.scrollTop, el.scrollLeft / maxX, el.scrollTop / maxY);
+  };
+
   return (
     <div className="board-container" onClick={() => { setIsProfileOpen(false); setIsWorkspaceOpen(false); }}>
       <nav className="board-nav">
         <div className="nav-left">
-          <div className="logo-container" style={{ cursor: 'pointer' }} onClick={() => window.location.href = '/'}>
+          <div className="logo-container" style={{ cursor: 'pointer' }} onClick={() => navigate('/')}>
             <img src="/logo.png" alt="NoteJob Logo" style={{ width: '40px', height: '40px', borderRadius: '8px' }} />
           </div>
-          
+
           <div className="dropdown-container" onClick={(e) => e.stopPropagation()}>
             <button className="nav-btn" onClick={() => { setIsWorkspaceOpen(!isWorkspaceOpen); setIsProfileOpen(false); }}>
               <span className="hide-on-mobile">Các không gian làm việc</span> <LayoutGrid className="mobile-only-icon" size={16} /> <ChevronDown size={14} />
@@ -443,8 +506,13 @@ export default function Board() {
             <Plus size={16} /> <span className="hide-on-mobile">Tạo mới</span>
           </button>
         </div>
-        
+
         <div className="nav-right">
+          <PresenceBar
+            currentProjectId={data.currentProject?.id || routeProjectId || null}
+            accessibleProjectIds={(data.allProjects || []).map((p: any) => p.id)}
+          />
+
           {isSyncing ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
               <div className="pulse-dot bg-yellow-500" style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#eab308' }}></div>
@@ -462,7 +530,7 @@ export default function Board() {
           <button className="icon-btn" onClick={() => setShowSocialDrawer(true)}>
             <Bell size={20} />
           </button>
-          
+
           <div className="dropdown-container" onClick={(e) => e.stopPropagation()}>
             <div className="nav-user-btn" onClick={() => { setIsProfileOpen(!isProfileOpen); setIsWorkspaceOpen(false); }}>
               {user?.avatar ? (
@@ -472,7 +540,7 @@ export default function Board() {
               )}
               <span className="hide-on-mobile" style={{ fontSize: '14px', fontWeight: 500 }}>{user?.username}</span>
             </div>
-            
+
             {isProfileOpen && (
               <div className="dropdown-menu">
                 <div style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: '12px', borderBottom: '1px solid var(--border-color)' }}>
@@ -498,17 +566,25 @@ export default function Board() {
                   <Settings size={16} /> Cài đặt
                 </button>
                 <div className="dropdown-divider"></div>
-                <button className="dropdown-item" onClick={() => { localStorage.removeItem('token'); localStorage.removeItem('user'); window.location.href = '/login'; }}>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    localStorage.removeItem('token');
+                    localStorage.removeItem('user');
+                    notifyAuthChanged();
+                    navigate('/login');
+                  }}
+                >
                   <LogOut size={16} /> Đăng xuất
                 </button>
               </div>
             )}
           </div>
-          <input 
-            type="file" 
-            ref={fileInputRef} 
-            onChange={handleAvatarUpload} 
-            style={{ display: 'none' }} 
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={handleAvatarUpload}
+            style={{ display: 'none' }}
             accept="image/*"
           />
         </div>
@@ -517,16 +593,19 @@ export default function Board() {
       <div className="board-header">
         <h1>{data.currentProject?.name}</h1>
         {data.currentProject && (
-          <div style={{ display: 'flex', gap: '8px', marginLeft: '16px' }}>
+          <div style={{ display: 'flex', gap: '8px', marginLeft: '16px', alignItems: 'center' }}>
             <button className="icon-btn" onClick={handleEditWorkspace} title="Đổi tên">
               <Pencil size={16} />
             </button>
             <button className="icon-btn" onClick={handleDeleteWorkspace} title="Xóa không gian" style={{ color: 'var(--error)' }}>
               <Trash2 size={16} />
             </button>
-            <div style={{ width: '1px', background: 'var(--border-color)', margin: '0 8px' }}></div>
+            <div style={{ width: '1px', height: '20px', background: 'var(--border-color)', margin: '0 4px' }}></div>
+            <button className="nav-btn" style={{ display: 'flex', alignItems: 'center', gap: '8px' }} onClick={() => setShowMembersModal(true)}>
+              <Users size={16} /> <span className="hide-on-mobile">Thành viên</span>
+            </button>
             <button className="nav-btn" style={{ display: 'flex', alignItems: 'center', gap: '8px' }} onClick={() => setShowInviteModal(true)}>
-              <UserPlus size={16} /> Mời thành viên
+              <UserPlus size={16} /> <span className="hide-on-mobile">Mời thành viên</span>
             </button>
           </div>
         )}
@@ -557,139 +636,178 @@ export default function Board() {
         </div>
       )}
 
-      <div className="board-canvas">
-        <DragDropContext onDragEnd={onDragEnd}>
+      <div className="board-canvas" onScroll={handleCanvasScroll}>
+        <DragDropContext onDragStart={onDragStart} onDragEnd={onDragEnd}>
           <div className="lists-container">
-            {data.currentProject?.lists?.map((list: any) => (
-              <div 
-                key={list.id} 
-                className="list-wrapper"
-                style={{ '--list-width': `${listWidths[list.id] || 340}px` } as React.CSSProperties}
-              >
-                <div className="list-content">
-                  <div className="list-header">
-                    <h2>{list.title}</h2>
-                    <button className="icon-btn" onClick={() => handleDeleteList(list.id)} title="Xóa danh sách">
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                  
-                  <Droppable droppableId={list.id}>
-                    {(provided) => (
-                      <div 
-                        className="tasks-container"
-                        ref={provided.innerRef}
-                        {...provided.droppableProps}
-                      >
-                        {list.tasks?.map((task: any, index: number) => (
-                          <Draggable key={task.id} draggableId={task.id} index={index}>
-                            {(provided) => (
-                              <div
-                                ref={provided.innerRef}
-                                {...provided.draggableProps}
-                                {...provided.dragHandleProps}
-                                style={{ ...provided.draggableProps.style }}
-                              >
-                                <div 
-                                  className="task-card"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(task.content);
-                                    toast.success('Đã sao chép nội dung!');
-                                  }}
-                                  title="Nhấn để sao chép"
-                                >
-                                  <span style={{ minWidth: 0, wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{task.content}</span>
-                                </div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', padding: '0 4px' }}>
-                                  <span className="task-card-time" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                      {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
-                                  </span>
-                                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
-                                      <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
-                                        <History 
-                                          size={16} 
-                                          color="var(--text-muted)" 
-                                          style={{ cursor: 'pointer', opacity: 0.7 }} 
-                                          onClick={(e) => { 
-                                            e.stopPropagation(); 
-                                            setHistoryTask(task);
-                                          }}
-                                        />
-                                      </span>
-                                    <Trash2 
-                                      size={16} 
-                                      color="var(--text-muted)" 
-                                      style={{ cursor: 'pointer', opacity: 0.7 }} 
-                                      onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-                          </Draggable>
-                        ))}
-                        {provided.placeholder}
-                      </div>
-                    )}
-                  </Droppable>
+            {data.currentProject?.lists?.map((list: any) => {
+              const typingPeers = sameRoutePeers.filter((p) => p.focusedListId === list.id);
 
-                  <div className="list-footer" style={{ padding: '8px', borderTop: '1px solid var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
-                    <textarea 
-                      value={newTaskContents[list.id] || ''}
-                      onChange={(e) => setNewTaskContents(prev => ({ ...prev, [list.id]: e.target.value }))}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          handleAddTask(list.id);
-                        }
-                      }}
-                      style={{
-                        width: '100%',
-                        minHeight: '60px',
-                        padding: '8px', 
-                        borderRadius: '4px', 
-                        border: '1px solid var(--border-color)', 
-                        background: 'var(--bg-dark)', 
-                        color: 'var(--text-main)',
-                        resize: 'vertical',
-                        outline: 'none',
-                        fontFamily: 'inherit',
-                        fontSize: '13px'
-                      }}
-                    />
-                    {(newTaskContents[list.id] || '').trim().length > 0 && (
-                      <div style={{display: 'flex', gap: '8px', marginTop: '8px'}}>
-                        <button 
-                          onClick={() => handleAddTask(list.id)}
-                          style={{background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer', width: '100%', fontWeight: 'bold'}}
-                        >Thêm thẻ</button>
-                      </div>
-                    )}
-                  </div>
-                </div>
+              return (
                 <div
-                  style={{
-                    position: 'absolute',
-                    right: -10,
-                    top: 0,
-                    bottom: 0,
-                    width: '20px',
-                    cursor: 'col-resize',
-                    zIndex: 10
-                  }}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setResizingState({ id: list.id, startX: e.clientX, startWidth: listWidths[list.id] || 340 });
-                  }}
-                />
-              </div>
-            ))}
-            
+                  key={list.id}
+                  data-list-id={list.id}
+                  className="list-wrapper"
+                  style={{ '--list-width': `${listWidths[list.id] || 340}px` } as React.CSSProperties}
+                >
+                  <div className="list-content">
+                    <div className="list-header">
+                      <h2>{list.title}</h2>
+                      <button className="icon-btn" onClick={() => handleDeleteList(list.id)} title="Xóa danh sách">
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
+
+                    <Droppable droppableId={list.id}>
+                      {(provided) => (
+                        <div
+                          className="tasks-container"
+                          ref={provided.innerRef}
+                          {...provided.droppableProps}
+                        >
+                          {list.tasks?.map((task: any, index: number) => {
+                            const draggingPeer = sameRoutePeers.find((p) => p.draggingTaskId === task.id);
+
+                            return (
+                              <Draggable key={task.id} draggableId={task.id} index={index}>
+                                {(provided) => (
+                                  <div
+                                    data-task-id={task.id}
+                                    ref={provided.innerRef}
+                                    {...provided.draggableProps}
+                                    {...provided.dragHandleProps}
+                                    style={{ ...provided.draggableProps.style }}
+                                  >
+                                    <div
+                                      className={`task-card ${draggingPeer ? 'task-card-remote-dragging' : ''}`}
+                                      style={
+                                        draggingPeer
+                                          ? {
+                                              borderColor: draggingPeer.color,
+                                              boxShadow: `0 0 0 2px ${draggingPeer.color}55`,
+                                            }
+                                          : undefined
+                                      }
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(task.content);
+                                        toast.success('Đã sao chép nội dung!');
+                                      }}
+                                      title="Nhấn để sao chép"
+                                    >
+                                      {draggingPeer && (
+                                        <div
+                                          className="remote-dragging-pill"
+                                          style={{ backgroundColor: draggingPeer.color }}
+                                        >
+                                          {draggingPeer.fullName || draggingPeer.username} đang kéo thẻ này...
+                                        </div>
+                                      )}
+                                      <span style={{ minWidth: 0, wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{task.content}</span>
+                                    </div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', padding: '0 4px' }}>
+                                      <span className="task-card-time" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                        {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
+                                      </span>
+                                      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
+                                        <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
+                                          <History
+                                            size={16}
+                                            color="var(--text-muted)"
+                                            style={{ cursor: 'pointer', opacity: 0.7 }}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setHistoryTask(task);
+                                            }}
+                                          />
+                                        </span>
+                                        <Trash2
+                                          size={16}
+                                          color="var(--text-muted)"
+                                          style={{ cursor: 'pointer', opacity: 0.7 }}
+                                          onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </Draggable>
+                            );
+                          })}
+                          {provided.placeholder}
+                        </div>
+                      )}
+                    </Droppable>
+
+                    <div className="list-footer" style={{ padding: '8px', borderTop: '1px solid var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
+                      {typingPeers.length > 0 && (
+                        <div className="remote-typing-indicator">
+                          <span
+                            className="presence-color-chip"
+                            style={{ backgroundColor: typingPeers[0].color }}
+                          />
+                          <span>
+                            {typingPeers.map((p) => p.fullName || p.username).join(', ')} đang nhập thẻ...
+                          </span>
+                        </div>
+                      )}
+                      <textarea
+                        value={newTaskContents[list.id] || ''}
+                        onFocus={() => emitTypingState(list.id)}
+                        onBlur={() => emitTypingState(null)}
+                        onChange={(e) => setNewTaskContents(prev => ({ ...prev, [list.id]: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            handleAddTask(list.id);
+                          }
+                        }}
+                        style={{
+                          width: '100%',
+                          minHeight: '60px',
+                          padding: '8px',
+                          borderRadius: '4px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-dark)',
+                          color: 'var(--text-main)',
+                          resize: 'vertical',
+                          outline: 'none',
+                          fontFamily: 'inherit',
+                          fontSize: '13px'
+                        }}
+                      />
+                      {(newTaskContents[list.id] || '').trim().length > 0 && (
+                        <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                          <button
+                            onClick={() => handleAddTask(list.id)}
+                            style={{ background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer', width: '100%', fontWeight: 'bold' }}
+                          >Thêm thẻ</button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      position: 'absolute',
+                      right: -10,
+                      top: 0,
+                      bottom: 0,
+                      width: '20px',
+                      cursor: 'col-resize',
+                      zIndex: 10
+                    }}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setResizingState({ id: list.id, startX: e.clientX, startWidth: listWidths[list.id] || 340 });
+                    }}
+                  />
+                </div>
+              );
+            })}
+
             <div className="list-wrapper">
               {isAddingList ? (
                 <div className="list-content" style={{ padding: '12px', gap: '8px' }}>
-                  <input 
-                    type="text" 
+                  <input
+                    type="text"
                     autoFocus
                     value={newListTitle}
                     onChange={(e) => setNewListTitle(e.target.value)}
@@ -699,21 +817,21 @@ export default function Board() {
                     }}
                     placeholder="Nhập tiêu đề danh sách..."
                     style={{
-                      padding: '8px', 
-                      borderRadius: '4px', 
-                      border: '1px solid var(--primary)', 
-                      background: 'var(--bg-dark)', 
+                      padding: '8px',
+                      borderRadius: '4px',
+                      border: '1px solid var(--primary)',
+                      background: 'var(--bg-dark)',
                       color: 'var(--text-main)'
                     }}
                   />
-                  <div style={{display: 'flex', gap: '8px', marginTop: '8px'}}>
-                    <button 
+                  <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                    <button
                       onClick={handleAddList}
-                      style={{background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer'}}
+                      style={{ background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer' }}
                     >Thêm danh sách</button>
-                    <button 
+                    <button
                       onClick={() => setIsAddingList(false)}
-                      style={{background: 'transparent', color: 'var(--text-muted)', border: 'none', cursor: 'pointer'}}
+                      style={{ background: 'transparent', color: 'var(--text-muted)', border: 'none', cursor: 'pointer' }}
                     >Hủy</button>
                   </div>
                 </div>
@@ -729,9 +847,20 @@ export default function Board() {
           </div>
         </DragDropContext>
       </div>
-      
-      {showSettings && <SettingsModal user={user} onClose={() => setShowSettings(false)} onUpdate={(u) => { setUser(u); localStorage.setItem('user', JSON.stringify(u)); }} />}
+
+      {showSettings && (
+        <SettingsModal
+          user={user}
+          onClose={() => setShowSettings(false)}
+          onUpdate={(u) => {
+            setUser(u);
+            localStorage.setItem('user', JSON.stringify(u));
+            notifyProfileUpdated({ fullName: u.fullName, username: u.username, avatar: u.avatar });
+          }}
+        />
+      )}
       {showInviteModal && data.currentProject && <InviteModal projectId={data.currentProject.id} onClose={() => setShowInviteModal(false)} />}
+      {showMembersModal && data.currentProject && <MembersModal projectId={data.currentProject.id} onClose={() => setShowMembersModal(false)} />}
       {showWorkspaceModal && <WorkspaceModal onCreate={handleCreateWorkspace} onClose={() => setShowWorkspaceModal(false)} />}
       {confirmState.isOpen && <ConfirmModal title={confirmState.title} message={confirmState.message} onConfirm={confirmState.onConfirm} onClose={() => setConfirmState({ isOpen: false })} />}
       {promptState.isOpen && <PromptModal title={promptState.title} defaultValue={promptState.defaultValue} onConfirm={promptState.onConfirm} onClose={() => setPromptState({ isOpen: false })} />}

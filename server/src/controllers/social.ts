@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { AuthRequest } from '../middleware/auth';
+import { emitBoardUpdated, emitProjectsUpdated } from '../realtime';
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
@@ -88,11 +89,17 @@ export const acceptFriendRequest = async (req: AuthRequest, res: Response) => {
 export const acceptProjectInvite = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.body;
-    await prisma.projectMember.update({
+    const updated = await prisma.projectMember.update({
       where: { id },
-      data: { status: 'ACCEPTED' }
+      data: { status: 'ACCEPTED' },
+      include: { project: { select: { id: true, userId: true } } }
     });
-    res.json({ success: true });
+    emitProjectsUpdated([req.userId!, updated.project.userId]);
+    emitBoardUpdated(updated.projectId, {
+      type: 'member:joined',
+      actorUserId: req.userId,
+    });
+    res.json({ success: true, projectId: updated.projectId });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
   }

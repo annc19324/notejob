@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'http';
 import express from 'express';
 import cors from 'cors';
 import authRoutes from './routes/auth';
@@ -6,8 +7,10 @@ import boardRoutes from './routes/board';
 import userRoutes from './routes/user';
 import socialRoutes from './routes/social';
 import adminRoutes from './routes/admin';
+import { initRealtime } from './realtime';
 
 const app = express();
+const server = http.createServer(app);
 
 app.use(cors());
 app.use(express.json());
@@ -22,8 +25,10 @@ app.get('/api/health', (req, res) => {
   res.status(200).json({ status: 'ok' });
 });
 
+initRealtime(server);
+
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+server.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });

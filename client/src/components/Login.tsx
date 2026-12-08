@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
+import { notifyAuthChanged } from '../context/CollaborationContext';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -17,7 +18,14 @@ export default function Login() {
       });
       localStorage.setItem('token', res.data.token);
       localStorage.setItem('user', JSON.stringify(res.data.user));
-      navigate('/');
+      notifyAuthChanged();
+      const pendingInvite = localStorage.getItem('pendingInviteProjectId');
+      if (pendingInvite) {
+        localStorage.removeItem('pendingInviteProjectId');
+        navigate(`/invite/${pendingInvite}`);
+      } else {
+        navigate('/');
+      }
     } catch (err: any) {
       setError(err.response?.data?.error || 'Login failed');
     }

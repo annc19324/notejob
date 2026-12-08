@@ -1,12 +1,16 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { LayoutGrid, Plus, LogOut } from 'lucide-react';
+import { LayoutGrid, Plus, LogOut, Users } from 'lucide-react';
 import WorkspaceModal from './WorkspaceModal';
+import PresenceBar from './PresenceBar';
+import { useCollaboration, notifyAuthChanged } from '../context/CollaborationContext';
 import toast from 'react-hot-toast';
 
 export default function Home() {
   const navigate = useNavigate();
+  const { setPageContext, subscribeProjectsUpdate, mySocketId } = useCollaboration();
+
   const [projects, setProjects] = useState<any[]>(() => {
     const cached = localStorage.getItem('cachedProjects');
     return cached ? JSON.parse(cached) : [];
@@ -15,21 +19,11 @@ export default function Home() {
   const [user, setUser] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      navigate('/login');
-      return;
-    }
-    const storedUser = localStorage.getItem('user');
-    if (storedUser) setUser(JSON.parse(storedUser));
-    fetchProjects();
-  }, [navigate]);
-
-  const fetchProjects = async () => {
+  const fetchProjects = useCallback(async () => {
     try {
       setIsSyncing(true);
       const token = localStorage.getItem('token');
+      if (!token) return;
       const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
       const res = await axios.get(`${API_URL}/api/board`, {
         headers: { Authorization: `Bearer ${token}` }
@@ -41,15 +35,34 @@ export default function Home() {
       if (err.response?.status === 401) {
         localStorage.removeItem('token');
         localStorage.removeItem('user');
+        notifyAuthChanged();
         navigate('/login');
       } else {
-        // Silent error for offline
         console.error('Lỗi tải danh sách dự án', err);
       }
     } finally {
       setIsSyncing(false);
     }
-  };
+  }, [navigate]);
+
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) {
+      navigate('/login');
+      return;
+    }
+    const storedUser = localStorage.getItem('user');
+    if (storedUser) setUser(JSON.parse(storedUser));
+    setPageContext(null, 'Trang chủ');
+    fetchProjects();
+  }, [navigate, fetchProjects, setPageContext]);
+
+  useEffect(() => {
+    return subscribeProjectsUpdate((event) => {
+      if (event.actorSocketId && event.actorSocketId === mySocketId) return;
+      fetchProjects();
+    });
+  }, [subscribeProjectsUpdate, mySocketId, fetchProjects]);
 
   const handleCreateProject = async (name: string) => {
     const tempId = `temp-${Date.now()}`;
@@ -58,12 +71,7 @@ export default function Home() {
     setProjects(newProjects);
     localStorage.setItem('cachedProjects', JSON.stringify(newProjects));
     setShowWorkspaceModal(false);
-    
-    // We don't navigate immediately to tempId because the URL wouldn't work on reload until saved.
-    // Actually, we can navigate because Board handles missing projects by redirecting to Home.
-    // Or we can just wait for the post request to succeed to get the real ID, but the user wants NO WAITING.
-    // Let's generate a full CUID-like ID that will be the final ID, but we didn't add 'id' in backend createProject yet!
-    // So for Project, we will just await it. It's rare to create a project vs creating tasks.
+
     toast.success('Đang tạo không gian...');
     try {
       const token = localStorage.getItem('token');
@@ -74,7 +82,6 @@ export default function Home() {
       navigate(`/board/${res.data.id}`);
     } catch (err) {
       toast.error('Lỗi tạo không gian!');
-      // Revert optimism
       setProjects(projects);
       localStorage.setItem('cachedProjects', JSON.stringify(projects));
     }
@@ -83,6 +90,7 @@ export default function Home() {
   const handleLogout = () => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
+    notifyAuthChanged();
     navigate('/login');
   };
 
@@ -93,61 +101,75 @@ export default function Home() {
           <img src="/logo.png" alt="NoteJob Logo" style={{ width: '40px', height: '40px', borderRadius: '8px' }} />
           <span>NoteJob</span>
         </div>
-        <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
+          <PresenceBar accessibleProjectIds={projects.map((p) => p.id)} />
+
           {isSyncing ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
               <div className="pulse-dot bg-yellow-500" style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#eab308' }}></div>
-              Đang đồng bộ...
+              <span className="hide-on-mobile">Đang đồng bộ...</span>
             </div>
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#10b981' }}>
               <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#10b981' }}></div>
-              Đã đồng bộ
+              <span className="hide-on-mobile">Đã đồng bộ</span>
             </div>
           )}
-          <span style={{ fontWeight: 'bold' }}>{user?.fullName}</span>
+          <span style={{ fontWeight: 'bold' }} className="hide-on-mobile">{user?.fullName}</span>
           <button className="nav-btn" onClick={handleLogout} style={{ color: 'var(--error)' }}>
-            <LogOut size={16} /> Đăng xuất
+            <LogOut size={16} /> <span className="hide-on-mobile">Đăng xuất</span>
           </button>
         </div>
       </nav>
 
-      <div style={{ padding: '40px', maxWidth: '1200px', margin: '0 auto', width: '100%' }}>
+      <div style={{ padding: '40px', maxWidth: '1200px', margin: '0 auto', width: '100%', overflowY: 'auto' }}>
         <h1 style={{ marginBottom: '30px' }}>Các không gian làm việc của bạn</h1>
-        
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '20px' }}>
-          {projects.map(proj => (
-            <div 
-              key={proj.id} 
-              style={{
-                backgroundColor: 'var(--bg-card)',
-                padding: '20px',
-                borderRadius: '12px',
-                border: '1px solid var(--border-color)',
-                cursor: 'pointer',
-                transition: 'all 0.2s',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                fontWeight: 'bold',
-                fontSize: '16px'
-              }}
-              onClick={() => navigate(`/board/${proj.id}`)}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.transform = 'translateY(-4px)';
-                e.currentTarget.style.borderColor = 'var(--primary)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.transform = 'translateY(0)';
-                e.currentTarget.style.borderColor = 'var(--border-color)';
-              }}
-            >
-              <LayoutGrid size={24} color="var(--primary)" />
-              {proj.name}
-            </div>
-          ))}
 
-          <div 
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '20px' }}>
+          {projects.map(proj => {
+            const isShared = user?.id && proj.userId && proj.userId !== user.id;
+            return (
+              <div
+                key={proj.id}
+                data-project-id={proj.id}
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  padding: '20px',
+                  borderRadius: '12px',
+                  border: '1px solid var(--border-color)',
+                  cursor: 'pointer',
+                  transition: 'all 0.2s',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  fontWeight: 'bold',
+                  fontSize: '16px'
+                }}
+                onClick={() => navigate(`/board/${proj.id}`)}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.transform = 'translateY(-4px)';
+                  e.currentTarget.style.borderColor = 'var(--primary)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.transform = 'translateY(0)';
+                  e.currentTarget.style.borderColor = 'var(--border-color)';
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  <LayoutGrid size={24} color="var(--primary)" />
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{proj.name}</span>
+                </div>
+                {isShared && (
+                  <div className="shared-workspace-badge">
+                    <Users size={12} />
+                    <span>Được chia sẻ bởi {proj.user?.fullName || proj.user?.username || 'thành viên'}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          <div
             style={{
               backgroundColor: 'rgba(255,255,255,0.02)',
               padding: '20px',

@@ -3,18 +3,46 @@ import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { AuthRequest } from '../middleware/auth';
+import { emitBoardUpdated, emitInviteReceived, emitProjectsUpdated } from '../realtime';
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
+function getActorSocketId(req: AuthRequest): string | undefined {
+  const header = req.headers['x-socket-id'];
+  return typeof header === 'string' && header.trim() ? header.trim() : undefined;
+}
+
+async function getProjectParticipantIds(projectId: string): Promise<string[]> {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    select: {
+      userId: true,
+      members: {
+        where: { status: 'ACCEPTED' },
+        select: { userId: true }
+      }
+    }
+  });
+  if (!project) return [];
+  return [project.userId, ...project.members.map(m => m.userId)];
+}
+
 export const getBoardData = async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.userId!;
     const projectId = req.query.projectId as string | undefined;
-    
-    // Auto-create a default project if user has none
-    const existingProjectsCount = await prisma.project.count({ where: { userId } });
+
+    const accessFilter = {
+      OR: [
+        { userId },
+        { members: { some: { userId, status: 'ACCEPTED' } } }
+      ]
+    };
+
+    // Auto-create a default project if user has none (owned or shared)
+    const existingProjectsCount = await prisma.project.count({ where: accessFilter });
     if (existingProjectsCount === 0) {
       await prisma.project.create({
         data: {
@@ -32,33 +60,39 @@ export const getBoardData = async (req: AuthRequest, res: Response) => {
     }
 
     const allProjects = await prisma.project.findMany({
-      where: { userId },
+      where: accessFilter,
+      include: {
+        user: { select: { id: true, username: true, fullName: true } }
+      },
       orderBy: { createdAt: 'asc' }
     });
+
+    const boardInclude = {
+      user: { select: { id: true, username: true, fullName: true } },
+      lists: {
+        orderBy: [{ order: 'asc' as const }, { createdAt: 'asc' as const }],
+        include: {
+          tasks: {
+            orderBy: [{ order: 'asc' as const }, { createdAt: 'asc' as const }],
+            include: { activities: { orderBy: { createdAt: 'desc' as const } } }
+          }
+        }
+      }
+    };
 
     let currentProject;
     if (projectId) {
       currentProject = await prisma.project.findFirst({
-        where: { id: projectId, userId },
-        include: {
-          lists: {
-            orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
-            include: { tasks: { orderBy: [{ order: 'asc' }, { createdAt: 'asc' }], include: { activities: { orderBy: { createdAt: 'desc' } } } } }
-          }
-        }
+        where: { id: projectId, ...accessFilter },
+        include: boardInclude
       });
     }
 
     if (!currentProject) {
       currentProject = await prisma.project.findFirst({
-        where: { userId },
+        where: accessFilter,
         orderBy: { createdAt: 'asc' },
-        include: {
-          lists: {
-            orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
-            include: { tasks: { orderBy: [{ order: 'asc' }, { createdAt: 'asc' }], include: { activities: { orderBy: { createdAt: 'desc' } } } } }
-          }
-        }
+        include: boardInclude
       });
     }
 
@@ -73,7 +107,7 @@ export const createProject = async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.userId!;
     const { name } = req.body;
-    
+
     const project = await prisma.project.create({
       data: {
         name,
@@ -87,7 +121,8 @@ export const createProject = async (req: AuthRequest, res: Response) => {
         }
       }
     });
-    
+
+    emitProjectsUpdated([userId], getActorSocketId(req));
     res.json(project);
   } catch (error) {
     console.error('createProject Error:', error);
@@ -99,7 +134,7 @@ export const createTask = async (req: AuthRequest, res: Response) => {
   try {
     const { id, listId, content } = req.body;
     const tasksCount = await prisma.task.count({ where: { listId } });
-    
+
     const task = await prisma.task.create({
       data: {
         id: id || undefined,
@@ -110,9 +145,19 @@ export const createTask = async (req: AuthRequest, res: Response) => {
           create: [{ content: 'Đã tạo thẻ' }]
         }
       },
-      include: { activities: true }
+      include: {
+        activities: true,
+        list: { select: { projectId: true } }
+      }
     });
-    
+
+    emitBoardUpdated(task.list.projectId, {
+      type: 'task:created',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: req.userId,
+      payload: task
+    });
+
     res.json(task);
   } catch (error) {
     console.error('createTask Error:', error);
@@ -123,7 +168,9 @@ export const createTask = async (req: AuthRequest, res: Response) => {
 export const moveTask = async (req: AuthRequest, res: Response) => {
   try {
     const { taskId, sourceListId, destListId, sourceTaskIds, destTaskIds } = req.body;
-    
+
+    let projectId: string | null = null;
+
     await prisma.$transaction(async (tx) => {
       // Temporarily assign moved task to new list
       await tx.task.update({
@@ -148,10 +195,11 @@ export const moveTask = async (req: AuthRequest, res: Response) => {
           });
         }
       }
-      
-      if (sourceListId !== destListId) {
-        const destList = await tx.list.findUnique({ where: { id: destListId } });
-        if (destList) {
+
+      const destList = await tx.list.findUnique({ where: { id: destListId } });
+      if (destList) {
+        projectId = destList.projectId;
+        if (sourceListId !== destListId) {
           await tx.taskActivity.create({
             data: {
               taskId,
@@ -161,6 +209,15 @@ export const moveTask = async (req: AuthRequest, res: Response) => {
         }
       }
     });
+
+    if (projectId) {
+      emitBoardUpdated(projectId, {
+        type: 'task:moved',
+        actorSocketId: getActorSocketId(req),
+        actorUserId: req.userId,
+        payload: { taskId, sourceListId, destListId, sourceTaskIds, destTaskIds }
+      });
+    }
 
     res.json({ success: true });
   } catch (error) {
@@ -177,6 +234,14 @@ export const createList = async (req: AuthRequest, res: Response) => {
       data: { id: id || undefined, projectId, title, order: listsCount },
       include: { tasks: true }
     });
+
+    emitBoardUpdated(projectId, {
+      type: 'list:created',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: req.userId,
+      payload: list
+    });
+
     res.json(list);
   } catch (error) {
     console.error(error);
@@ -186,8 +251,19 @@ export const createList = async (req: AuthRequest, res: Response) => {
 
 export const deleteList = async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
+    const existing = await prisma.list.findUnique({ where: { id }, select: { projectId: true } });
     await prisma.list.delete({ where: { id } });
+
+    if (existing?.projectId) {
+      emitBoardUpdated(existing.projectId, {
+        type: 'list:deleted',
+        actorSocketId: getActorSocketId(req),
+        actorUserId: req.userId,
+        payload: { listId: id }
+      });
+    }
+
     res.json({ success: true });
   } catch (error) {
     console.error(error);
@@ -197,8 +273,22 @@ export const deleteList = async (req: AuthRequest, res: Response) => {
 
 export const deleteTask = async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
+    const existing = await prisma.task.findUnique({
+      where: { id },
+      include: { list: { select: { projectId: true } } }
+    });
     await prisma.task.delete({ where: { id } });
+
+    if (existing?.list?.projectId) {
+      emitBoardUpdated(existing.list.projectId, {
+        type: 'task:deleted',
+        actorSocketId: getActorSocketId(req),
+        actorUserId: req.userId,
+        payload: { taskId: id }
+      });
+    }
+
     res.json({ success: true });
   } catch (error) {
     console.error(error);
@@ -208,9 +298,20 @@ export const deleteTask = async (req: AuthRequest, res: Response) => {
 
 export const updateProject = async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
     const { name } = req.body;
     await prisma.project.update({ where: { id }, data: { name } });
+
+    const participantIds = await getProjectParticipantIds(id);
+    const actorSocketId = getActorSocketId(req);
+    emitBoardUpdated(id, {
+      type: 'project:updated',
+      actorSocketId,
+      actorUserId: req.userId,
+      payload: { name }
+    });
+    emitProjectsUpdated(participantIds, actorSocketId);
+
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
@@ -219,8 +320,18 @@ export const updateProject = async (req: AuthRequest, res: Response) => {
 
 export const deleteProject = async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
+    const participantIds = await getProjectParticipantIds(id);
     await prisma.project.delete({ where: { id } });
+
+    const actorSocketId = getActorSocketId(req);
+    emitBoardUpdated(id, {
+      type: 'project:deleted',
+      actorSocketId,
+      actorUserId: req.userId
+    });
+    emitProjectsUpdated(participantIds, actorSocketId);
+
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });
@@ -229,20 +340,42 @@ export const deleteProject = async (req: AuthRequest, res: Response) => {
 
 export const inviteMember = async (req: AuthRequest, res: Response) => {
   try {
-    const { projectId, identifier } = req.body;
-    const targetUser = await prisma.user.findFirst({
-      where: {
-        OR: [ { email: identifier }, { username: identifier } ]
-      }
-    });
+    const { projectId, identifier, targetUserId } = req.body;
+    const targetUser = targetUserId
+      ? await prisma.user.findUnique({ where: { id: targetUserId } })
+      : await prisma.user.findFirst({
+          where: {
+            OR: [{ email: identifier }, { username: identifier }]
+          }
+        });
 
     if (!targetUser) return res.status(404).json({ error: 'Không tìm thấy người dùng!' });
     if (targetUser.id === req.userId) return res.status(400).json({ error: 'Không thể tự mời bản thân!' });
 
+    const project = await prisma.project.findUnique({ where: { id: projectId } });
+    if (!project) return res.status(404).json({ error: 'Không tìm thấy dự án!' });
+
+    const inviter = await prisma.user.findUnique({
+      where: { id: req.userId! },
+      select: { id: true, username: true, fullName: true, avatar: true }
+    });
+
     const existingMember = await prisma.projectMember.findFirst({
       where: { projectId, userId: targetUser.id }
     });
-    if (existingMember) return res.status(400).json({ error: 'Người dùng đã trong dự án hoặc đã có lời mời!' });
+
+    if (existingMember) {
+      if (existingMember.status === 'PENDING' && inviter) {
+        emitInviteReceived(targetUser.id, {
+          inviteId: existingMember.id,
+          projectId,
+          projectName: project.name,
+          fromUser: inviter
+        });
+        return res.json(existingMember);
+      }
+      return res.status(400).json({ error: 'Người dùng đã trong dự án hoặc đã có lời mời!' });
+    }
 
     const member = await prisma.projectMember.create({
       data: {
@@ -251,6 +384,16 @@ export const inviteMember = async (req: AuthRequest, res: Response) => {
         status: 'PENDING'
       }
     });
+
+    if (inviter) {
+      emitInviteReceived(targetUser.id, {
+        inviteId: member.id,
+        projectId,
+        projectName: project.name,
+        fromUser: inviter
+      });
+    }
+
     res.json(member);
   } catch (error) {
     console.error(error);
@@ -258,9 +401,47 @@ export const inviteMember = async (req: AuthRequest, res: Response) => {
   }
 };
 
+export const joinProjectByLink = async (req: AuthRequest, res: Response) => {
+  try {
+    const projectId = req.params.id as string;
+    const userId = req.userId!;
+
+    const project = await prisma.project.findUnique({ where: { id: projectId } });
+    if (!project) return res.status(404).json({ error: 'Không tìm thấy không gian làm việc!' });
+
+    if (project.userId === userId) {
+      return res.json({ project, status: 'OWNER' });
+    }
+
+    await prisma.projectMember.upsert({
+      where: {
+        projectId_userId: { projectId, userId }
+      },
+      update: { status: 'ACCEPTED' },
+      create: {
+        projectId,
+        userId,
+        status: 'ACCEPTED'
+      }
+    });
+
+    emitProjectsUpdated([userId, project.userId], getActorSocketId(req));
+    emitBoardUpdated(projectId, {
+      type: 'member:joined',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: userId
+    });
+
+    res.json({ project, status: 'JOINED' });
+  } catch (error) {
+    console.error('joinProjectByLink Error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
 export const getProjectMembers = async (req: AuthRequest, res: Response) => {
   try {
-    const { id } = req.params;
+    const id = req.params.id as string;
     const members = await prisma.projectMember.findMany({
       where: { projectId: id },
       include: { user: { select: { id: true, username: true, fullName: true, avatar: true } } }
@@ -275,13 +456,24 @@ export const getProjectMembers = async (req: AuthRequest, res: Response) => {
 
 export const removeProjectMember = async (req: AuthRequest, res: Response) => {
   try {
-    const { id, memberId } = req.params; // project id, member id
+    const id = req.params.id as string;
+    const memberId = req.params.memberId as string; // project id, member id
     const project = await prisma.project.findUnique({ where: { id } });
     if (project?.userId !== req.userId) return res.status(403).json({ error: 'Chỉ chủ sở hữu mới có quyền xóa!' });
 
     await prisma.projectMember.deleteMany({
       where: { projectId: id, userId: memberId }
     });
+
+    const actorSocketId = getActorSocketId(req);
+    emitProjectsUpdated([memberId, req.userId!], actorSocketId);
+    emitBoardUpdated(id, {
+      type: 'member:removed',
+      actorSocketId,
+      actorUserId: req.userId,
+      payload: { memberId }
+    });
+
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: 'Server error' });

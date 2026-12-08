@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import { UserPlus, MessageCircle, X, Check, Search } from 'lucide-react';
 
 export default function SocialDrawer({ onClose }: { onClose: () => void }) {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'FRIENDS' | 'MESSAGES' | 'NOTIFICATIONS'>('NOTIFICATIONS');
   const [notifications, setNotifications] = useState<any>({ friendRequests: [], projectInvites: [] });
   const [searchQuery, setSearchQuery] = useState('');
@@ -76,11 +78,15 @@ export default function SocialDrawer({ onClose }: { onClose: () => void }) {
   const acceptProject = async (id: string) => {
     try {
       const token = localStorage.getItem('token');
-      await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/social/projects/accept-invite', { id }, {
+      const res = await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/social/projects/accept-invite', { id }, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      toast.success('Đã vào dự án! Tải lại trang để xem.');
+      toast.success('Đã tham gia dự án!');
       fetchNotifications();
+      if (res.data?.projectId) {
+        onClose();
+        navigate(`/board/${res.data.projectId}`);
+      }
     } catch (err) {
       toast.error('Lỗi');
     }

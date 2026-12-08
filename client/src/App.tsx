@@ -3,6 +3,9 @@ import Login from './components/Login';
 import Register from './components/Register';
 import ForgotPassword from './components/ForgotPassword';
 import Board from './components/Board';
+import InviteJoin from './components/InviteJoin';
+import { CollaborationProvider } from './context/CollaborationContext';
+import LiveCursorsOverlay from './components/LiveCursorsOverlay';
 
 import { Toaster } from 'react-hot-toast';
 
@@ -33,16 +36,20 @@ function App() {
 
   return (
     <Router>
-      <Toaster position="top-right" />
-      <Routes>
-        <Route path="/" element={<Home />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/board/:id" element={<Board />} />
-        <Route path="/board" element={<Navigate to="/" />} />
-        <Route path="*" element={<Navigate to="/" />} />
-      </Routes>
+      <CollaborationProvider>
+        <Toaster position="top-right" />
+        <LiveCursorsOverlay />
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/board/:id" element={<Board />} />
+          <Route path="/invite/:projectId" element={<InviteJoin />} />
+          <Route path="/board" element={<Navigate to="/" />} />
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </CollaborationProvider>
     </Router>
   );
 }
