@@ -249,6 +249,36 @@ export const createList = async (req: AuthRequest, res: Response) => {
   }
 };
 
+export const reorderLists = async (req: AuthRequest, res: Response) => {
+  try {
+    const { projectId, listIds } = req.body;
+    if (!projectId || !Array.isArray(listIds)) {
+      return res.status(400).json({ error: 'Missing projectId or listIds' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      for (let i = 0; i < listIds.length; i++) {
+        await tx.list.updateMany({
+          where: { id: listIds[i], projectId },
+          data: { order: i }
+        });
+      }
+    });
+
+    emitBoardUpdated(projectId, {
+      type: 'list:reordered',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: req.userId,
+      payload: { listIds }
+    });
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('reorderLists Error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
 export const deleteList = async (req: AuthRequest, res: Response) => {
   try {
     const id = req.params.id as string;
@@ -476,6 +506,143 @@ export const removeProjectMember = async (req: AuthRequest, res: Response) => {
 
     res.json({ success: true });
   } catch (error) {
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
+async function hasProjectAccess(projectId: string, userId: string): Promise<boolean> {
+  const project = await prisma.project.findFirst({
+    where: {
+      id: projectId,
+      OR: [
+        { userId },
+        { members: { some: { userId, status: 'ACCEPTED' } } }
+      ]
+    },
+    select: { id: true }
+  });
+  return Boolean(project);
+}
+
+export const getProjectSheets = async (req: AuthRequest, res: Response) => {
+  try {
+    const projectId = req.params.id as string;
+    const userId = req.userId!;
+    if (!(await hasProjectAccess(projectId, userId))) {
+      return res.status(403).json({ error: 'Không có quyền truy cập bảng tính này' });
+    }
+
+    const sheets = await prisma.projectSheet.findMany({
+      where: { projectId },
+      orderBy: { createdAt: 'asc' }
+    });
+    res.json(sheets);
+  } catch (error) {
+    console.error('getProjectSheets Error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
+export const createProjectSheet = async (req: AuthRequest, res: Response) => {
+  try {
+    const projectId = req.params.id as string;
+    const userId = req.userId!;
+    if (!(await hasProjectAccess(projectId, userId))) {
+      return res.status(403).json({ error: 'Không có quyền tạo bảng tính' });
+    }
+
+    const { name, config, rows } = req.body;
+    const sheet = await prisma.projectSheet.create({
+      data: {
+        projectId,
+        name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : 'Bảng tính lương ảnh',
+        config: config || {
+          pricePerImage: 1000,
+          defaultImagesPerTask: 10,
+          deductionPercent: 10,
+          includedListIds: [],
+          numericOnly: true,
+          autoSyncBoard: true
+        },
+        rows: Array.isArray(rows) ? rows : []
+      }
+    });
+
+    emitBoardUpdated(projectId, {
+      type: 'sheet:created',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: userId,
+      payload: sheet
+    });
+
+    res.json(sheet);
+  } catch (error) {
+    console.error('createProjectSheet Error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
+export const updateProjectSheet = async (req: AuthRequest, res: Response) => {
+  try {
+    const projectId = req.params.id as string;
+    const sheetId = req.params.sheetId as string;
+    const userId = req.userId!;
+    if (!(await hasProjectAccess(projectId, userId))) {
+      return res.status(403).json({ error: 'Không có quyền sửa bảng tính' });
+    }
+
+    const existing = await prisma.projectSheet.findFirst({
+      where: { id: sheetId, projectId }
+    });
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy bảng tính' });
+
+    const { name, config, rows } = req.body;
+    const sheet = await prisma.projectSheet.update({
+      where: { id: sheetId },
+      data: {
+        ...(typeof name === 'string' && name.trim() ? { name: name.trim().slice(0, 120) } : {}),
+        ...(config !== undefined ? { config } : {}),
+        ...(rows !== undefined ? { rows } : {})
+      }
+    });
+
+    emitBoardUpdated(projectId, {
+      type: 'sheet:updated',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: userId,
+      payload: sheet
+    });
+
+    res.json(sheet);
+  } catch (error) {
+    console.error('updateProjectSheet Error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
+export const deleteProjectSheet = async (req: AuthRequest, res: Response) => {
+  try {
+    const projectId = req.params.id as string;
+    const sheetId = req.params.sheetId as string;
+    const userId = req.userId!;
+    if (!(await hasProjectAccess(projectId, userId))) {
+      return res.status(403).json({ error: 'Không có quyền xóa bảng tính' });
+    }
+
+    await prisma.projectSheet.deleteMany({
+      where: { id: sheetId, projectId }
+    });
+
+    emitBoardUpdated(projectId, {
+      type: 'sheet:deleted',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: userId,
+      payload: { sheetId }
+    });
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('deleteProjectSheet Error:', error);
     res.status(500).json({ error: 'Server error' });
   }
 };

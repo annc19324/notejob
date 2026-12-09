@@ -3,6 +3,7 @@ import Login from './components/Login';
 import Register from './components/Register';
 import ForgotPassword from './components/ForgotPassword';
 import Board from './components/Board';
+import SheetPage from './components/SheetPage';
 import InviteJoin from './components/InviteJoin';
 import { CollaborationProvider } from './context/CollaborationContext';
 import LiveCursorsOverlay from './components/LiveCursorsOverlay';
@@ -45,6 +46,7 @@ function App() {
           <Route path="/register" element={<Register />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/board/:id" element={<Board />} />
+          <Route path="/board/:id/sheet" element={<SheetPage />} />
           <Route path="/invite/:projectId" element={<InviteJoin />} />
           <Route path="/board" element={<Navigate to="/" />} />
           <Route path="*" element={<Navigate to="/" />} />

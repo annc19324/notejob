@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
-import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Users, Pencil, Bell, Shield, History } from 'lucide-react';
+import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Users, Pencil, Bell, Shield, History, GripVertical, FileSpreadsheet, ExternalLink } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -13,7 +13,9 @@ import ConfirmModal from './ConfirmModal';
 import SocialDrawer from './SocialDrawer';
 import AdminModal from './AdminModal';
 import PresenceBar from './PresenceBar';
+import ExcelSheetView from './ExcelSheetView';
 import { useCollaboration, notifyAuthChanged } from '../context/CollaborationContext';
+import { compressAvatarFile } from '../utils/image';
 import { format } from 'date-fns';
 
 export default function Board() {
@@ -24,11 +26,13 @@ export default function Board() {
     sameRoutePeers,
     setPageContext,
     emitDragState,
+    emitDragListState,
     emitTypingState,
     emitScrollSync,
     notifyProfileUpdated,
     subscribeBoardUpdate,
     subscribeProjectsUpdate,
+    subscribeProfileUpdate,
   } = useCollaboration();
 
   const [data, setData] = useState<any>(() => {
@@ -56,6 +60,7 @@ export default function Board() {
   const [showWorkspaceModal, setShowWorkspaceModal] = useState(false);
   const [showSocialDrawer, setShowSocialDrawer] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
+  const [sheetViewMode, setSheetViewMode] = useState<'closed' | 'overlay' | 'dock'>('closed');
 
   const [confirmState, setConfirmState] = useState<any>({ isOpen: false });
   const [promptState, setPromptState] = useState<any>({ isOpen: false });
@@ -148,6 +153,8 @@ export default function Board() {
         return;
       }
 
+      if (event.type.startsWith('sheet:')) return;
+
       fetchBoardData(activeProjectId, true);
     });
   }, [subscribeBoardUpdate, mySocketId, data.currentProject?.id, routeProjectId, fetchBoardData, navigate]);
@@ -160,6 +167,13 @@ export default function Board() {
       fetchBoardData(activeProjectId, true);
     });
   }, [subscribeProjectsUpdate, mySocketId, data.currentProject?.id, routeProjectId, fetchBoardData]);
+
+  // Keep user avatar & profile synced across tabs of the same account
+  useEffect(() => {
+    return subscribeProfileUpdate((profile) => {
+      setUser((prev: any) => (prev ? { ...prev, ...profile } : prev));
+    });
+  }, [subscribeProfileUpdate]);
 
   const handleCreateWorkspace = async (name: string) => {
     try {
@@ -220,6 +234,12 @@ export default function Board() {
   };
 
   const onDragStart = (start: any) => {
+    if (start.type === 'LIST') {
+      const foundList = data.currentProject?.lists?.find((l: any) => l.id === start.draggableId);
+      emitDragListState(start.draggableId, foundList?.title || null);
+      return;
+    }
+
     const draggedId = start.draggableId;
     let taskContent: string | null = null;
     for (const list of data.currentProject?.lists || []) {
@@ -234,8 +254,53 @@ export default function Board() {
 
   const onDragEnd = async (result: any) => {
     emitDragState(null);
-    const { destination, source, draggableId } = result;
+    emitDragListState(null);
+    const { destination, source, draggableId, type } = result;
     if (!destination) return;
+
+    // Handle moving/reordering list frames horizontally
+    if (type === 'LIST') {
+      if (destination.index === source.index) return;
+      const currentProject = data.currentProject;
+      if (!currentProject?.lists) return;
+
+      const reorderedLists = Array.from(currentProject.lists);
+      const [movedList] = reorderedLists.splice(source.index, 1);
+      reorderedLists.splice(destination.index, 0, movedList);
+      const listsWithOrder = reorderedLists.map((list: any, idx: number) => ({
+        ...list,
+        order: idx,
+      }));
+
+      const updatedData = {
+        ...data,
+        currentProject: {
+          ...currentProject,
+          lists: listsWithOrder,
+        },
+      };
+      setData(updatedData);
+      const cacheKey = currentProject.id ? `cachedBoardData_${currentProject.id}` : 'cachedBoardData_default';
+      localStorage.setItem(cacheKey, JSON.stringify(updatedData));
+      localStorage.setItem('cachedBoardData', JSON.stringify(updatedData));
+
+      try {
+        const token = localStorage.getItem('token');
+        await axios.put(
+          (import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/board/list/reorder',
+          {
+            projectId: currentProject.id,
+            listIds: listsWithOrder.map((l: any) => l.id),
+          },
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+      } catch (err) {
+        toast.error('Lỗi khi di chuyển khung danh sách!');
+        fetchBoardData(currentProject.id);
+      }
+      return;
+    }
+
     if (destination.droppableId === source.droppableId && destination.index === source.index) return;
 
     const currentProject = data.currentProject;
@@ -440,27 +505,26 @@ export default function Board() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const toastId = toast.loading('Đang tải ảnh lên...');
-    const formData = new FormData();
-    formData.append('avatar', file);
-
+    const toastId = toast.loading('Đang xử lý & lưu ảnh đại diện...');
     try {
+      const compressedAvatar = await compressAvatarFile(file, 240);
       const token = localStorage.getItem('token');
-      const res = await axios.post((import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/user/avatar', formData, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'multipart/form-data'
-        }
-      });
+      const res = await axios.post(
+        (import.meta.env.VITE_API_URL || 'http://localhost:5000') + '/api/user/avatar',
+        { avatar: compressedAvatar },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
 
       const updatedUser = { ...user, avatar: res.data.avatar };
       setUser(updatedUser);
       localStorage.setItem('user', JSON.stringify(updatedUser));
       notifyProfileUpdated({ avatar: res.data.avatar });
       toast.success('Cập nhật ảnh đại diện thành công!', { id: toastId });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Upload failed', err);
-      toast.error('Không thể tải ảnh lên. Hãy thử lại!', { id: toastId });
+      toast.error(err?.response?.data?.error || err?.message || 'Không thể lưu ảnh đại diện. Hãy thử lại!', { id: toastId });
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -607,6 +671,24 @@ export default function Board() {
             <button className="nav-btn" style={{ display: 'flex', alignItems: 'center', gap: '8px' }} onClick={() => setShowInviteModal(true)}>
               <UserPlus size={16} /> <span className="hide-on-mobile">Mời thành viên</span>
             </button>
+            <div style={{ width: '1px', height: '20px', background: 'var(--border-color)', margin: '0 4px' }}></div>
+            <div className="excel-header-btn-group">
+              <button
+                className={`excel-header-main-btn ${sheetViewMode !== 'closed' ? 'active' : ''}`}
+                onClick={() => setSheetViewMode((prev) => (prev === 'closed' ? 'overlay' : 'closed'))}
+                title="Mở bảng tính kiểu Excel ngay trên màn hình này"
+              >
+                <FileSpreadsheet size={16} />
+                <span>Bảng tính Excel</span>
+              </button>
+              <button
+                className="excel-header-tab-btn"
+                onClick={() => window.open(`/board/${data.currentProject.id}/sheet`, '_blank', 'noopener,noreferrer')}
+                title="Mở bảng tính Excel trong tab mới"
+              >
+                <ExternalLink size={15} />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -638,213 +720,262 @@ export default function Board() {
 
       <div className="board-canvas" onScroll={handleCanvasScroll}>
         <DragDropContext onDragStart={onDragStart} onDragEnd={onDragEnd}>
-          <div className="lists-container">
-            {data.currentProject?.lists?.map((list: any) => {
-              const typingPeers = sameRoutePeers.filter((p) => p.focusedListId === list.id);
+          <Droppable droppableId="board-lists" direction="horizontal" type="LIST">
+            {(boardProvided) => (
+              <div
+                className="lists-container"
+                ref={boardProvided.innerRef}
+                {...boardProvided.droppableProps}
+              >
+                {data.currentProject?.lists?.map((list: any, listIndex: number) => {
+                  const typingPeers = sameRoutePeers.filter((p) => p.focusedListId === list.id);
+                  const draggingListPeer = sameRoutePeers.find((p) => p.draggingListId === list.id);
 
-              return (
-                <div
-                  key={list.id}
-                  data-list-id={list.id}
-                  className="list-wrapper"
-                  style={{ '--list-width': `${listWidths[list.id] || 340}px` } as React.CSSProperties}
-                >
-                  <div className="list-content">
-                    <div className="list-header">
-                      <h2>{list.title}</h2>
-                      <button className="icon-btn" onClick={() => handleDeleteList(list.id)} title="Xóa danh sách">
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
-
-                    <Droppable droppableId={list.id}>
-                      {(provided) => (
+                  return (
+                    <Draggable key={list.id} draggableId={list.id} index={listIndex}>
+                      {(listProvided, listSnapshot) => (
                         <div
-                          className="tasks-container"
-                          ref={provided.innerRef}
-                          {...provided.droppableProps}
+                          data-list-id={list.id}
+                          ref={listProvided.innerRef}
+                          {...listProvided.draggableProps}
+                          className={`list-wrapper ${listSnapshot.isDragging ? 'list-dragging' : ''}`}
+                          style={{
+                            ...listProvided.draggableProps.style,
+                            '--list-width': `${listWidths[list.id] || 340}px`,
+                          } as React.CSSProperties & Record<string, string>}
                         >
-                          {list.tasks?.map((task: any, index: number) => {
-                            const draggingPeer = sameRoutePeers.find((p) => p.draggingTaskId === task.id);
+                          <div
+                            className={`list-content ${draggingListPeer ? 'list-remote-dragging' : ''}`}
+                            style={
+                              draggingListPeer
+                                ? {
+                                    borderColor: draggingListPeer.color,
+                                    boxShadow: `0 0 0 2px ${draggingListPeer.color}55`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            {draggingListPeer && (
+                              <div
+                                className="remote-list-dragging-pill"
+                                style={{ backgroundColor: draggingListPeer.color }}
+                              >
+                                {draggingListPeer.fullName || draggingListPeer.username} đang di chuyển khung này...
+                              </div>
+                            )}
+                            <div
+                              className="list-header list-header-draggable"
+                              {...listProvided.dragHandleProps}
+                              title="Kéo để di chuyển khung danh sách"
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                                <GripVertical size={16} className="list-grip" />
+                                <h2 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{list.title}</h2>
+                              </div>
+                              <button
+                                className="icon-btn"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={() => handleDeleteList(list.id)}
+                                title="Xóa danh sách"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </div>
 
-                            return (
-                              <Draggable key={task.id} draggableId={task.id} index={index}>
-                                {(provided) => (
-                                  <div
-                                    data-task-id={task.id}
-                                    ref={provided.innerRef}
-                                    {...provided.draggableProps}
-                                    {...provided.dragHandleProps}
-                                    style={{ ...provided.draggableProps.style }}
-                                  >
-                                    <div
-                                      className={`task-card ${draggingPeer ? 'task-card-remote-dragging' : ''}`}
-                                      style={
-                                        draggingPeer
-                                          ? {
-                                              borderColor: draggingPeer.color,
-                                              boxShadow: `0 0 0 2px ${draggingPeer.color}55`,
-                                            }
-                                          : undefined
-                                      }
-                                      onClick={() => {
-                                        navigator.clipboard.writeText(task.content);
-                                        toast.success('Đã sao chép nội dung!');
-                                      }}
-                                      title="Nhấn để sao chép"
-                                    >
-                                      {draggingPeer && (
-                                        <div
-                                          className="remote-dragging-pill"
-                                          style={{ backgroundColor: draggingPeer.color }}
-                                        >
-                                          {draggingPeer.fullName || draggingPeer.username} đang kéo thẻ này...
-                                        </div>
-                                      )}
-                                      <span style={{ minWidth: 0, wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{task.content}</span>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', padding: '0 4px' }}>
-                                      <span className="task-card-time" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                        {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
-                                      </span>
-                                      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
-                                        <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
-                                          <History
-                                            size={16}
-                                            color="var(--text-muted)"
-                                            style={{ cursor: 'pointer', opacity: 0.7 }}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setHistoryTask(task);
-                                            }}
-                                          />
-                                        </span>
-                                        <Trash2
-                                          size={16}
-                                          color="var(--text-muted)"
-                                          style={{ cursor: 'pointer', opacity: 0.7 }}
-                                          onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
-                                )}
-                              </Draggable>
-                            );
-                          })}
-                          {provided.placeholder}
-                        </div>
-                      )}
-                    </Droppable>
+                            <Droppable droppableId={list.id} type="TASK">
+                              {(provided) => (
+                                <div
+                                  className="tasks-container"
+                                  ref={provided.innerRef}
+                                  {...provided.droppableProps}
+                                >
+                                  {list.tasks?.map((task: any, index: number) => {
+                                    const draggingPeer = sameRoutePeers.find((p) => p.draggingTaskId === task.id);
 
-                    <div className="list-footer" style={{ padding: '8px', borderTop: '1px solid var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
-                      {typingPeers.length > 0 && (
-                        <div className="remote-typing-indicator">
-                          <span
-                            className="presence-color-chip"
-                            style={{ backgroundColor: typingPeers[0].color }}
+                                    return (
+                                      <Draggable key={task.id} draggableId={task.id} index={index}>
+                                        {(provided) => (
+                                          <div
+                                            data-task-id={task.id}
+                                            ref={provided.innerRef}
+                                            {...provided.draggableProps}
+                                            {...provided.dragHandleProps}
+                                            style={{ ...provided.draggableProps.style }}
+                                          >
+                                            <div
+                                              className={`task-card ${draggingPeer ? 'task-card-remote-dragging' : ''}`}
+                                              style={
+                                                draggingPeer
+                                                  ? {
+                                                      borderColor: draggingPeer.color,
+                                                      boxShadow: `0 0 0 2px ${draggingPeer.color}55`,
+                                                    }
+                                                  : undefined
+                                              }
+                                              onClick={() => {
+                                                navigator.clipboard.writeText(task.content);
+                                                toast.success('Đã sao chép nội dung!');
+                                              }}
+                                              title="Nhấn để sao chép"
+                                            >
+                                              {draggingPeer && (
+                                                <div
+                                                  className="remote-dragging-pill"
+                                                  style={{ backgroundColor: draggingPeer.color }}
+                                                >
+                                                  {draggingPeer.fullName || draggingPeer.username} đang kéo thẻ này...
+                                                </div>
+                                              )}
+                                              <span style={{ minWidth: 0, wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{task.content}</span>
+                                            </div>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', padding: '0 4px' }}>
+                                              <span className="task-card-time" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                                                {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
+                                              </span>
+                                              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
+                                                <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
+                                                  <History
+                                                    size={16}
+                                                    color="var(--text-muted)"
+                                                    style={{ cursor: 'pointer', opacity: 0.7 }}
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      setHistoryTask(task);
+                                                    }}
+                                                  />
+                                                </span>
+                                                <Trash2
+                                                  size={16}
+                                                  color="var(--text-muted)"
+                                                  style={{ cursor: 'pointer', opacity: 0.7 }}
+                                                  onClick={(e) => { e.stopPropagation(); handleDeleteTask(task.id); }}
+                                                />
+                                              </div>
+                                            </div>
+                                          </div>
+                                        )}
+                                      </Draggable>
+                                    );
+                                  })}
+                                  {provided.placeholder}
+                                </div>
+                              )}
+                            </Droppable>
+
+                            <div className="list-footer" style={{ padding: '8px', borderTop: '1px solid var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
+                              {typingPeers.length > 0 && (
+                                <div className="remote-typing-indicator">
+                                  <span
+                                    className="presence-color-chip"
+                                    style={{ backgroundColor: typingPeers[0].color }}
+                                  />
+                                  <span>
+                                    {typingPeers.map((p) => p.fullName || p.username).join(', ')} đang nhập thẻ...
+                                  </span>
+                                </div>
+                              )}
+                              <textarea
+                                value={newTaskContents[list.id] || ''}
+                                onFocus={() => emitTypingState(list.id)}
+                                onBlur={() => emitTypingState(null)}
+                                onChange={(e) => setNewTaskContents(prev => ({ ...prev, [list.id]: e.target.value }))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    handleAddTask(list.id);
+                                  }
+                                }}
+                                style={{
+                                  width: '100%',
+                                  minHeight: '60px',
+                                  padding: '8px',
+                                  borderRadius: '4px',
+                                  border: '1px solid var(--border-color)',
+                                  background: 'var(--bg-dark)',
+                                  color: 'var(--text-main)',
+                                  resize: 'vertical',
+                                  outline: 'none',
+                                  fontFamily: 'inherit',
+                                  fontSize: '13px'
+                                }}
+                              />
+                              {(newTaskContents[list.id] || '').trim().length > 0 && (
+                                <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                                  <button
+                                    onClick={() => handleAddTask(list.id)}
+                                    style={{ background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer', width: '100%', fontWeight: 'bold' }}
+                                  >Thêm thẻ</button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div
+                            style={{
+                              position: 'absolute',
+                              right: -10,
+                              top: 0,
+                              bottom: 0,
+                              width: '20px',
+                              cursor: 'col-resize',
+                              zIndex: 10
+                            }}
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              setResizingState({ id: list.id, startX: e.clientX, startWidth: listWidths[list.id] || 340 });
+                            }}
                           />
-                          <span>
-                            {typingPeers.map((p) => p.fullName || p.username).join(', ')} đang nhập thẻ...
-                          </span>
                         </div>
                       )}
-                      <textarea
-                        value={newTaskContents[list.id] || ''}
-                        onFocus={() => emitTypingState(list.id)}
-                        onBlur={() => emitTypingState(null)}
-                        onChange={(e) => setNewTaskContents(prev => ({ ...prev, [list.id]: e.target.value }))}
+                    </Draggable>
+                  );
+                })}
+                {boardProvided.placeholder}
+
+                <div className="list-wrapper">
+                  {isAddingList ? (
+                    <div className="list-content" style={{ padding: '12px', gap: '8px' }}>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={newListTitle}
+                        onChange={(e) => setNewListTitle(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            handleAddTask(list.id);
-                          }
+                          if (e.key === 'Enter') handleAddList();
+                          if (e.key === 'Escape') setIsAddingList(false);
                         }}
+                        placeholder="Nhập tiêu đề danh sách..."
                         style={{
-                          width: '100%',
-                          minHeight: '60px',
                           padding: '8px',
                           borderRadius: '4px',
-                          border: '1px solid var(--border-color)',
+                          border: '1px solid var(--primary)',
                           background: 'var(--bg-dark)',
-                          color: 'var(--text-main)',
-                          resize: 'vertical',
-                          outline: 'none',
-                          fontFamily: 'inherit',
-                          fontSize: '13px'
+                          color: 'var(--text-main)'
                         }}
                       />
-                      {(newTaskContents[list.id] || '').trim().length > 0 && (
-                        <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-                          <button
-                            onClick={() => handleAddTask(list.id)}
-                            style={{ background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer', width: '100%', fontWeight: 'bold' }}
-                          >Thêm thẻ</button>
-                        </div>
-                      )}
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+                        <button
+                          onClick={handleAddList}
+                          style={{ background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer' }}
+                        >Thêm danh sách</button>
+                        <button
+                          onClick={() => setIsAddingList(false)}
+                          style={{ background: 'transparent', color: 'var(--text-muted)', border: 'none', cursor: 'pointer' }}
+                        >Hủy</button>
+                      </div>
                     </div>
-                  </div>
-                  <div
-                    style={{
-                      position: 'absolute',
-                      right: -10,
-                      top: 0,
-                      bottom: 0,
-                      width: '20px',
-                      cursor: 'col-resize',
-                      zIndex: 10
-                    }}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setResizingState({ id: list.id, startX: e.clientX, startWidth: listWidths[list.id] || 340 });
-                    }}
-                  />
+                  ) : (
+                    <button className="add-list-btn" onClick={() => {
+                      setIsAddingList(true);
+                      setNewListTitle('');
+                    }}>
+                      <Plus size={16} /> <span>Thêm danh sách</span>
+                    </button>
+                  )}
                 </div>
-              );
-            })}
-
-            <div className="list-wrapper">
-              {isAddingList ? (
-                <div className="list-content" style={{ padding: '12px', gap: '8px' }}>
-                  <input
-                    type="text"
-                    autoFocus
-                    value={newListTitle}
-                    onChange={(e) => setNewListTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleAddList();
-                      if (e.key === 'Escape') setIsAddingList(false);
-                    }}
-                    placeholder="Nhập tiêu đề danh sách..."
-                    style={{
-                      padding: '8px',
-                      borderRadius: '4px',
-                      border: '1px solid var(--primary)',
-                      background: 'var(--bg-dark)',
-                      color: 'var(--text-main)'
-                    }}
-                  />
-                  <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-                    <button
-                      onClick={handleAddList}
-                      style={{ background: 'var(--primary)', color: 'white', padding: '6px 12px', borderRadius: '4px', border: 'none', cursor: 'pointer' }}
-                    >Thêm danh sách</button>
-                    <button
-                      onClick={() => setIsAddingList(false)}
-                      style={{ background: 'transparent', color: 'var(--text-muted)', border: 'none', cursor: 'pointer' }}
-                    >Hủy</button>
-                  </div>
-                </div>
-              ) : (
-                <button className="add-list-btn" onClick={() => {
-                  setIsAddingList(true);
-                  setNewListTitle('');
-                }}>
-                  <Plus size={16} /> <span>Thêm danh sách</span>
-                </button>
-              )}
-            </div>
-          </div>
+              </div>
+            )}
+          </Droppable>
         </DragDropContext>
       </div>
 
@@ -866,6 +997,32 @@ export default function Board() {
       {promptState.isOpen && <PromptModal title={promptState.title} defaultValue={promptState.defaultValue} onConfirm={promptState.onConfirm} onClose={() => setPromptState({ isOpen: false })} />}
       {showSocialDrawer && <SocialDrawer onClose={() => setShowSocialDrawer(false)} />}
       {showAdminModal && <AdminModal onClose={() => setShowAdminModal(false)} />}
+
+      {sheetViewMode === 'overlay' && data.currentProject && (
+        <div className="excel-modal-backdrop" onClick={() => setSheetViewMode('closed')}>
+          <ExcelSheetView
+            projectId={data.currentProject.id}
+            projectName={data.currentProject.name}
+            lists={data.currentProject.lists || []}
+            mode="overlay"
+            onChangeMode={(m) => setSheetViewMode(m)}
+            onClose={() => setSheetViewMode('closed')}
+          />
+        </div>
+      )}
+
+      {sheetViewMode === 'dock' && data.currentProject && (
+        <div className="excel-dock-wrapper">
+          <ExcelSheetView
+            projectId={data.currentProject.id}
+            projectName={data.currentProject.name}
+            lists={data.currentProject.lists || []}
+            mode="dock"
+            onChangeMode={(m) => setSheetViewMode(m)}
+            onClose={() => setSheetViewMode('closed')}
+          />
+        </div>
+      )}
     </div>
   );
 }

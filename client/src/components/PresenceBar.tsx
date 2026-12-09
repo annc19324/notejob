@@ -54,7 +54,7 @@ export const PresenceBar: React.FC<PresenceBarProps> = ({
   const getActivityLabel = (peer: PresencePeer) => {
     switch (peer.action) {
       case 'dragging':
-        return 'Đang kéo thẻ';
+        return peer.draggingListId ? 'Đang di chuyển khung' : 'Đang kéo thẻ';
       case 'typing':
         return 'Đang nhập thẻ';
       case 'moving':

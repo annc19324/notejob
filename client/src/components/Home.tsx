@@ -1,15 +1,17 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { LayoutGrid, Plus, LogOut, Users } from 'lucide-react';
+import { LayoutGrid, Plus, LogOut, Users, UserCircle } from 'lucide-react';
 import WorkspaceModal from './WorkspaceModal';
 import PresenceBar from './PresenceBar';
 import { useCollaboration, notifyAuthChanged } from '../context/CollaborationContext';
+import { compressAvatarFile } from '../utils/image';
 import toast from 'react-hot-toast';
 
 export default function Home() {
   const navigate = useNavigate();
-  const { setPageContext, subscribeProjectsUpdate, mySocketId } = useCollaboration();
+  const { setPageContext, subscribeProjectsUpdate, subscribeProfileUpdate, notifyProfileUpdated, mySocketId } = useCollaboration();
+  const avatarInputRef = useRef<HTMLInputElement>(null);
 
   const [projects, setProjects] = useState<any[]>(() => {
     const cached = localStorage.getItem('cachedProjects');
@@ -64,6 +66,12 @@ export default function Home() {
     });
   }, [subscribeProjectsUpdate, mySocketId, fetchProjects]);
 
+  useEffect(() => {
+    return subscribeProfileUpdate((profile) => {
+      setUser((prev: any) => (prev ? { ...prev, ...profile } : prev));
+    });
+  }, [subscribeProfileUpdate]);
+
   const handleCreateProject = async (name: string) => {
     const tempId = `temp-${Date.now()}`;
     const newProject = { id: tempId, name, userId: user?.id, createdAt: new Date().toISOString() };
@@ -84,6 +92,31 @@ export default function Home() {
       toast.error('Lỗi tạo không gian!');
       setProjects(projects);
       localStorage.setItem('cachedProjects', JSON.stringify(projects));
+    }
+  };
+
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const toastId = toast.loading('Đang cập nhật ảnh đại diện...');
+    try {
+      const compressed = await compressAvatarFile(file, 240);
+      const token = localStorage.getItem('token');
+      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+      const res = await axios.post(
+        `${API_URL}/api/user/avatar`,
+        { avatar: compressed },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const updatedUser = { ...user, avatar: res.data.avatar };
+      setUser(updatedUser);
+      localStorage.setItem('user', JSON.stringify(updatedUser));
+      notifyProfileUpdated({ avatar: res.data.avatar });
+      toast.success('Cập nhật ảnh đại diện thành công!', { id: toastId });
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || err?.message || 'Lỗi khi đổi ảnh đại diện!', { id: toastId });
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -115,7 +148,25 @@ export default function Home() {
               <span className="hide-on-mobile">Đã đồng bộ</span>
             </div>
           )}
-          <span style={{ fontWeight: 'bold' }} className="hide-on-mobile">{user?.fullName}</span>
+          <div
+            style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+            onClick={() => avatarInputRef.current?.click()}
+            title="Nhấn để đổi ảnh đại diện"
+          >
+            {user?.avatar ? (
+              <img src={user.avatar} alt="Avatar" style={{ width: '30px', height: '30px', borderRadius: '50%', objectFit: 'cover' }} />
+            ) : (
+              <UserCircle size={28} />
+            )}
+            <span style={{ fontWeight: 'bold' }} className="hide-on-mobile">{user?.fullName}</span>
+            <input
+              type="file"
+              ref={avatarInputRef}
+              onChange={handleAvatarChange}
+              accept="image/*"
+              style={{ display: 'none' }}
+            />
+          </div>
           <button className="nav-btn" onClick={handleLogout} style={{ color: 'var(--error)' }}>
             <LogOut size={16} /> <span className="hide-on-mobile">Đăng xuất</span>
           </button>

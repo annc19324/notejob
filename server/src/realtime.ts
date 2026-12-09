@@ -67,6 +67,8 @@ export interface PresenceSession {
   action: 'idle' | 'moving' | 'dragging' | 'typing' | 'clicking';
   draggingTaskId: string | null;
   draggingTaskContent: string | null;
+  draggingListId: string | null;
+  draggingListTitle: string | null;
   focusedListId: string | null;
   lastActiveAt: number;
 }
@@ -227,6 +229,8 @@ export function initRealtime(httpServer: HttpServer): Server {
       action: 'idle',
       draggingTaskId: null,
       draggingTaskContent: null,
+      draggingListId: null,
+      draggingListTitle: null,
       focusedListId: null,
       lastActiveAt: Date.now(),
     };
@@ -276,6 +280,8 @@ export function initRealtime(httpServer: HttpServer): Server {
         current.cursor = null;
         current.draggingTaskId = null;
         current.draggingTaskContent = null;
+        current.draggingListId = null;
+        current.draggingListTitle = null;
         current.focusedListId = null;
         current.action = 'idle';
       }
@@ -385,6 +391,8 @@ export function initRealtime(httpServer: HttpServer): Server {
       action?: 'idle' | 'moving' | 'dragging' | 'typing' | 'clicking';
       draggingTaskId?: string | null;
       draggingTaskContent?: string | null;
+      draggingListId?: string | null;
+      draggingListTitle?: string | null;
       focusedListId?: string | null;
     }) => {
       const current = sessions.get(socket.id);
@@ -398,6 +406,14 @@ export function initRealtime(httpServer: HttpServer): Server {
           ? String(payload.draggingTaskContent).slice(0, 80)
           : null;
       }
+      if (payload.draggingListId !== undefined) {
+        current.draggingListId = payload.draggingListId;
+      }
+      if (payload.draggingListTitle !== undefined) {
+        current.draggingListTitle = payload.draggingListTitle
+          ? String(payload.draggingListTitle).slice(0, 80)
+          : null;
+      }
       if (payload.focusedListId !== undefined) {
         current.focusedListId = payload.focusedListId;
       }
@@ -408,6 +424,8 @@ export function initRealtime(httpServer: HttpServer): Server {
         action: current.action,
         draggingTaskId: current.draggingTaskId,
         draggingTaskContent: current.draggingTaskContent,
+        draggingListId: current.draggingListId,
+        draggingListTitle: current.draggingListTitle,
         focusedListId: current.focusedListId,
       });
     });
@@ -456,4 +474,24 @@ export function emitInviteReceived(
 ) {
   if (!ioInstance || !targetUserId) return;
   ioInstance.to(`user:${targetUserId}`).emit('invite:received', payload);
+}
+
+export function emitProfileUpdated(
+  userId: string,
+  profile: { fullName?: string; username?: string; avatar?: string | null }
+) {
+  if (!ioInstance || !userId) return;
+  let updatedAny = false;
+  for (const session of sessions.values()) {
+    if (session.userId === userId) {
+      if (profile.fullName !== undefined) session.fullName = profile.fullName;
+      if (profile.username !== undefined) session.username = profile.username;
+      if (profile.avatar !== undefined) session.avatar = profile.avatar;
+      updatedAny = true;
+    }
+  }
+  if (updatedAny) {
+    broadcastRoster();
+  }
+  ioInstance.to(`user:${userId}`).emit('profile:updated', profile);
 }

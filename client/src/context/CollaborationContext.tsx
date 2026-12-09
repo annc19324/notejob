@@ -47,6 +47,8 @@ export interface PresencePeer {
   action: 'idle' | 'moving' | 'dragging' | 'typing' | 'clicking';
   draggingTaskId: string | null;
   draggingTaskContent: string | null;
+  draggingListId: string | null;
+  draggingListTitle: string | null;
   focusedListId: string | null;
   lastActiveAt: number;
 }
@@ -99,11 +101,13 @@ interface CollaborationContextValue {
   stopFollowing: () => void;
   setPageContext: (projectId: string | null, pageTitle: string) => void;
   emitDragState: (taskId: string | null, taskContent?: string | null) => void;
+  emitDragListState: (listId: string | null, listTitle?: string | null) => void;
   emitTypingState: (listId: string | null) => void;
   emitScrollSync: (scrollLeft: number, scrollTop: number, scrollRatioX: number, scrollRatioY: number) => void;
   notifyProfileUpdated: (profile: { fullName?: string; username?: string; avatar?: string | null }) => void;
   subscribeBoardUpdate: (listener: (event: BoardUpdatedEvent) => void) => () => void;
   subscribeProjectsUpdate: (listener: (event: { actorSocketId?: string; timestamp: number }) => void) => () => void;
+  subscribeProfileUpdate: (listener: (profile: { fullName?: string; username?: string; avatar?: string | null }) => void) => () => void;
   refreshAuthConnection: () => void;
   invitePeerToCurrentBoard: (targetUserId: string, projectId: string, peerName: string) => Promise<void>;
 }
@@ -239,6 +243,7 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
   const rippleIdRef = useRef<number>(1);
   const boardListenersRef = useRef<Set<(e: BoardUpdatedEvent) => void>>(new Set());
   const projectsListenersRef = useRef<Set<(e: { actorSocketId?: string; timestamp: number }) => void>>(new Set());
+  const profileListenersRef = useRef<Set<(p: { fullName?: string; username?: string; avatar?: string | null }) => void>>(new Set());
   const isProgrammaticScrollRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -482,6 +487,8 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
       action: PresencePeer['action'];
       draggingTaskId: string | null;
       draggingTaskContent: string | null;
+      draggingListId: string | null;
+      draggingListTitle: string | null;
       focusedListId: string | null;
     }) => {
       setAllSessions((prev) =>
@@ -492,6 +499,8 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
                 action: data.action,
                 draggingTaskId: data.draggingTaskId,
                 draggingTaskContent: data.draggingTaskContent,
+                draggingListId: data.draggingListId,
+                draggingListTitle: data.draggingListTitle,
                 focusedListId: data.focusedListId,
               }
             : p
@@ -533,6 +542,27 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
     socket.on('projects:updated', (event: { actorSocketId?: string; timestamp: number }) => {
       for (const listener of projectsListenersRef.current) {
         listener(event);
+      }
+    });
+
+    socket.on('profile:updated', (profile: { fullName?: string; username?: string; avatar?: string | null }) => {
+      try {
+        const raw = localStorage.getItem('user');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const merged = {
+            ...parsed,
+            ...(profile.fullName !== undefined ? { fullName: profile.fullName } : {}),
+            ...(profile.username !== undefined ? { username: profile.username } : {}),
+            ...(profile.avatar !== undefined ? { avatar: profile.avatar } : {}),
+          };
+          localStorage.setItem('user', JSON.stringify(merged));
+        }
+      } catch {
+        // ignore storage errors
+      }
+      for (const listener of profileListenersRef.current) {
+        listener(profile);
       }
     });
 
@@ -758,6 +788,16 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, []);
 
+  const emitDragListState = useCallback((listId: string | null, listTitle?: string | null) => {
+    const socket = socketRef.current;
+    if (!socket || !socket.connected) return;
+    socket.emit('activity:update', {
+      action: listId ? 'dragging' : 'moving',
+      draggingListId: listId,
+      draggingListTitle: listTitle || null,
+    });
+  }, []);
+
   const emitTypingState = useCallback((listId: string | null) => {
     const socket = socketRef.current;
     if (!socket || !socket.connected) return;
@@ -796,6 +836,13 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
     projectsListenersRef.current.add(listener);
     return () => {
       projectsListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const subscribeProfileUpdate = useCallback((listener: (profile: { fullName?: string; username?: string; avatar?: string | null }) => void) => {
+    profileListenersRef.current.add(listener);
+    return () => {
+      profileListenersRef.current.delete(listener);
     };
   }, []);
 
@@ -857,11 +904,13 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
         stopFollowing,
         setPageContext,
         emitDragState,
+        emitDragListState,
         emitTypingState,
         emitScrollSync,
         notifyProfileUpdated,
         subscribeBoardUpdate,
         subscribeProjectsUpdate,
+        subscribeProfileUpdate,
         refreshAuthConnection,
         invitePeerToCurrentBoard,
       }}

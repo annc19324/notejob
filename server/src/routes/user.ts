@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { uploadAvatar, updateProfile } from '../controllers/user';
 import { requireAuth } from '../middleware/auth';
-import { upload } from '../utils/cloudinary';
+import { avatarUpload } from '../utils/upload';
 
 const router = Router();
 
 router.use(requireAuth);
-router.post('/avatar', upload.single('avatar'), uploadAvatar);
+router.post('/avatar', avatarUpload.single('avatar'), uploadAvatar);
 router.put('/profile', updateProfile);
 
 export default router;

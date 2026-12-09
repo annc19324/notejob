@@ -34,8 +34,20 @@ model Project {
   user        User     @relation(fields: [userId], references: [id])
   lists       List[]
   members     ProjectMember[]
+  sheets      ProjectSheet[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model ProjectSheet {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name      String   @default("Bảng lương ảnh")
+  config    Json
+  rows      Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model List {

@@ -491,7 +491,9 @@ export const LiveCursorsOverlay: React.FC = () => {
                   <span className="remote-cursor-tag">Tab #{peer.sessionIndex}</span>
                 )}
                 {peer.action === 'dragging' && (
-                  <span className="remote-cursor-tag">Đang kéo thẻ</span>
+                  <span className="remote-cursor-tag">
+                    {peer.draggingListId ? 'Đang di chuyển khung' : 'Đang kéo thẻ'}
+                  </span>
                 )}
                 {peer.action === 'typing' && (
                   <span className="remote-cursor-tag">Đang nhập...</span>
