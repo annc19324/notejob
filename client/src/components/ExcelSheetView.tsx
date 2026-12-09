@@ -14,16 +14,14 @@ import {
   PanelBottom,
   Maximize2,
   ClipboardPaste,
-  Pencil,
-  Check,
   Search,
   Filter,
   Calculator,
   Users,
   Calendar,
-  ChevronDown,
-  ChevronRight,
   ArrowUpDown,
+  BarChart3,
+  ArrowRight,
 } from 'lucide-react';
 import { useCollaboration } from '../context/CollaborationContext';
 
@@ -34,8 +32,11 @@ export interface SheetConfig {
   defaultImagesPerTask: number;
   deductionPercent: number;
   includedListIds: string[];
+  excludedListIds?: string[];
+  hasConfiguredLists?: boolean;
   numericOnly: boolean;
   autoSyncBoard: boolean;
+  customDates?: string[];
 }
 
 export interface SheetRow {
@@ -78,7 +79,7 @@ interface ExcelSheetViewProps {
   projectName: string;
   lists: BoardList[];
   mode: 'overlay' | 'dock' | 'page';
-  initialSheetId?: string | null;
+  initialDay?: string | null;
   onChangeMode?: (nextMode: 'overlay' | 'dock') => void;
   onClose?: () => void;
   onBackToBoard?: () => void;
@@ -89,9 +90,14 @@ const DEFAULT_CONFIG: SheetConfig = {
   defaultImagesPerTask: 10,
   deductionPercent: 10,
   includedListIds: [],
+  excludedListIds: [],
+  hasConfiguredLists: false,
   numericOnly: true,
   autoSyncBoard: true,
+  customDates: [],
 };
+
+const VI_WEEKDAYS = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
 
 function formatVnd(amount: number): string {
   return Math.round(amount).toLocaleString('vi-VN') + ' đ';
@@ -102,7 +108,7 @@ function formatNumber(n: number): string {
 }
 
 function extractWorkerName(listTitle: string): string {
-  const cleaned = listTitle
+  return listTitle
     .replace(
       /(?:^|[\s\-–—:|()])(?:đã\s*xong|đang\s*làm|hoàn\s*thành|cần\s*làm|chờ\s*duyệt|kiểm\s*tra|xong|done|doing|todo|to\s*do|in\s*progress|completed|review)(?=$|[\s\-–—:|()])/gi,
       ' '
@@ -110,7 +116,10 @@ function extractWorkerName(listTitle: string): string {
     .replace(/[-–—:|()]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned;
+}
+
+function isDoneListTitle(title: string): boolean {
+  return /xong|done|hoàn\s*thành|complete/i.test(title);
 }
 
 function isNumericTask(content: string): boolean {
@@ -126,7 +135,7 @@ function inferImageCount(content: string, defaultImages: number): number {
 }
 
 function getDefaultIncludedListIds(lists: BoardList[]): string[] {
-  const doneLists = lists.filter((l) => /xong|done|hoàn\s*thành|complete/i.test(l.title));
+  const doneLists = lists.filter((l) => isDoneListTitle(l.title));
   if (doneLists.length > 0) return doneLists.map((l) => l.id);
   return lists.map((l) => l.id);
 }
@@ -173,12 +182,15 @@ function parseDateToSortKey(dateStr?: string): number {
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
 }
 
-const VI_WEEKDAYS = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+function getWeekdayLabel(dateLabel: string): string {
+  const d = parseDateToObj(dateLabel);
+  if (!d) return '';
+  return VI_WEEKDAYS[d.getDay()];
+}
 
 function formatDateHeading(dateLabel: string): string {
-  const d = parseDateToObj(dateLabel);
-  if (!d) return dateLabel;
-  return `${VI_WEEKDAYS[d.getDay()]}, ${dateLabel}`;
+  const wd = getWeekdayLabel(dateLabel);
+  return wd ? `${wd}, ${dateLabel}` : dateLabel;
 }
 
 function isoToDdmmyyyy(iso: string): string {
@@ -187,17 +199,45 @@ function isoToDdmmyyyy(iso: string): string {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
+function ddmmyyyyToIso(dateLabel: string): string {
+  const d = parseDateToObj(dateLabel);
+  if (!d) return format(new Date(), 'yyyy-MM-dd');
+  return format(d, 'yyyy-MM-dd');
+}
+
 function normalizeConfig(raw: any, lists: BoardList[]): SheetConfig {
-  const included = Array.isArray(raw?.includedListIds)
-    ? raw.includedListIds
-    : getDefaultIncludedListIds(lists);
+  const excludedSet = new Set<string>(Array.isArray(raw?.excludedListIds) ? raw.excludedListIds : []);
+  const hasConfigured = Boolean(raw?.hasConfiguredLists);
+  let included: string[];
+
+  if (Array.isArray(raw?.includedListIds) && (raw.includedListIds.length > 0 || hasConfigured)) {
+    included = [...raw.includedListIds];
+    // Automatically include any newly created "đã xong" lists unless user explicitly unchecked them
+    for (const l of lists) {
+      if (isDoneListTitle(l.title) && !included.includes(l.id) && !excludedSet.has(l.id)) {
+        included.push(l.id);
+      }
+    }
+  } else {
+    included = getDefaultIncludedListIds(lists);
+  }
+
   return {
     pricePerImage: typeof raw?.pricePerImage === 'number' && raw.pricePerImage >= 0 ? raw.pricePerImage : 1000,
-    defaultImagesPerTask: typeof raw?.defaultImagesPerTask === 'number' && raw.defaultImagesPerTask >= 0 ? raw.defaultImagesPerTask : 10,
-    deductionPercent: typeof raw?.deductionPercent === 'number' && raw.deductionPercent >= 0 && raw.deductionPercent <= 100 ? raw.deductionPercent : 10,
+    defaultImagesPerTask:
+      typeof raw?.defaultImagesPerTask === 'number' && raw.defaultImagesPerTask >= 0 ? raw.defaultImagesPerTask : 10,
+    deductionPercent:
+      typeof raw?.deductionPercent === 'number' && raw.deductionPercent >= 0 && raw.deductionPercent <= 100
+        ? raw.deductionPercent
+        : 10,
     includedListIds: included,
+    excludedListIds: Array.from(excludedSet),
+    hasConfiguredLists: hasConfigured || included.length > 0,
     numericOnly: raw?.numericOnly !== undefined ? Boolean(raw.numericOnly) : true,
     autoSyncBoard: raw?.autoSyncBoard !== undefined ? Boolean(raw.autoSyncBoard) : true,
+    customDates: Array.isArray(raw?.customDates)
+      ? Array.from(new Set(raw.customDates.filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0)))
+      : [],
   };
 }
 
@@ -265,64 +305,71 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
   projectName,
   lists,
   mode,
-  initialSheetId = null,
+  initialDay = null,
   onChangeMode,
   onClose,
   onBackToBoard,
 }) => {
   const { subscribeBoardUpdate, mySocketId } = useCollaboration();
 
-  const [sheets, setSheets] = useState<ProjectSheet[]>(() => {
+  const [workbook, setWorkbook] = useState<ProjectSheet | null>(() => {
     try {
-      const cached = localStorage.getItem(`cachedSheets_${projectId}`);
-      return cached ? JSON.parse(cached) : [];
+      const cached = localStorage.getItem(`cachedWorkbook_${projectId}`);
+      if (cached) return JSON.parse(cached);
+      const legacy = localStorage.getItem(`cachedSheets_${projectId}`);
+      if (legacy) {
+        const parsed = JSON.parse(legacy);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed[0];
+      }
     } catch {
-      return [];
+      // ignore
     }
+    return null;
   });
-  const [activeSheetId, setActiveSheetId] = useState<string | null>(initialSheetId);
+
+  // 'SUMMARY' = master overview tab across all days; otherwise a specific date string like '09/12/2026'
+  const [activeTab, setActiveTab] = useState<string>(initialDay || '');
+  const [summaryMode, setSummaryMode] = useState<'byDay' | 'allRows'>('byDay');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loadedVersion, setLoadedVersion] = useState(0);
 
-  // UI filters & popovers
+  // Filters & popovers
   const [searchQuery, setSearchQuery] = useState('');
   const [workerFilter, setWorkerFilter] = useState<string>('ALL');
-  const [dateFilter, setDateFilter] = useState<string>('ALL');
-  const [groupByDate, setGroupByDate] = useState<boolean>(true);
   const [dateSortOrder, setDateSortOrder] = useState<'desc' | 'asc'>('desc');
-  const [collapsedDates, setCollapsedDates] = useState<Record<string, boolean>>({});
   const [showListPicker, setShowListPicker] = useState(false);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [pasteWorker, setPasteWorker] = useState('');
   const [pasteDateIso, setPasteDateIso] = useState(() => format(new Date(), 'yyyy-MM-dd'));
-  const [newDayIso, setNewDayIso] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [showAddDayPicker, setShowAddDayPicker] = useState(false);
-  const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
+  const [newDayIso, setNewDayIso] = useState(() => format(new Date(), 'yyyy-MM-dd'));
 
   const saveTimerRef = useRef<number | null>(null);
-  const initializedRef = useRef<boolean>(false);
+  const listsRef = useRef<BoardList[]>(lists);
+  listsRef.current = lists;
+
   const listsSignature = useMemo(
     () =>
       lists
-        .map((l) => `${l.id}:${l.title}:${(l.tasks || []).map((t) => `${t.id}=${t.content}`).join(',')}`)
+        .map((l) => `${l.id}:${l.title}:${(l.tasks || []).map((t) => `${t.id}=${t.content}@${t.updatedAt || ''}`).join(',')}`)
         .join('|'),
     [lists]
   );
 
-  const cacheSheets = useCallback(
-    (nextSheets: ProjectSheet[]) => {
+  const cacheWorkbook = useCallback(
+    (sheet: ProjectSheet) => {
       try {
-        localStorage.setItem(`cachedSheets_${projectId}`, JSON.stringify(nextSheets));
+        localStorage.setItem(`cachedWorkbook_${projectId}`, JSON.stringify(sheet));
       } catch {
-        // ignore quota issues
+        // ignore quota errors
       }
     },
     [projectId]
   );
 
-  const persistSheetNow = useCallback(
+  const persistWorkbookNow = useCallback(
     async (sheet: ProjectSheet) => {
       if (!sheet.id || sheet.id.startsWith('local-')) return;
       try {
@@ -352,100 +399,89 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
-        persistSheetNow(sheet);
-      }, 450);
+        persistWorkbookNow(sheet);
+      }, 400);
     },
-    [persistSheetNow]
+    [persistWorkbookNow]
   );
 
-  const createDefaultSheetOnServer = useCallback(
-    async (currentLists: BoardList[], customName?: string): Promise<ProjectSheet | null> => {
-      const defaultIncluded = getDefaultIncludedListIds(currentLists);
-      const config: SheetConfig = {
-        ...DEFAULT_CONFIG,
-        includedListIds: defaultIncluded,
-      };
-      const rows = syncRowsWithBoard([], currentLists, config);
-      const name = customName || 'Bảng lương ảnh';
-
-      try {
-        const token = localStorage.getItem('token');
-        const res = await axios.post(
-          `${API_URL}/api/board/project/${projectId}/sheets`,
-          { name, config, rows },
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        const created: ProjectSheet = {
-          ...res.data,
-          config: normalizeConfig(res.data.config, currentLists),
-          rows: Array.isArray(res.data.rows) ? res.data.rows : [],
-        };
-        return created;
-      } catch (err) {
-        console.error('Create sheet failed, using local fallback:', err);
-        return {
-          id: `local-${Date.now()}`,
-          projectId,
-          name,
-          config,
-          rows,
-        };
-      }
-    },
-    [projectId]
-  );
-
-  const loadSheets = useCallback(async () => {
+  // Load workbook from DB (and immediately sync with current Kanban board lists!)
+  const loadWorkbook = useCallback(async () => {
     if (!projectId) return;
     try {
       setLoading(true);
       const token = localStorage.getItem('token');
+      const currentLists = listsRef.current;
       const res = await axios.get(`${API_URL}/api/board/project/${projectId}/sheets`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const fetched: ProjectSheet[] = (res.data || []).map((s: any) => ({
-        ...s,
-        config: normalizeConfig(s.config, lists),
-        rows: Array.isArray(s.rows) ? s.rows : [],
-      }));
 
-      if (fetched.length === 0) {
-        const created = await createDefaultSheetOnServer(lists);
-        if (created) {
-          setSheets([created]);
-          cacheSheets([created]);
-          setActiveSheetId(created.id);
-        }
+      const fetchedList: any[] = Array.isArray(res.data) ? res.data : [];
+
+      if (fetchedList.length === 0) {
+        const config = normalizeConfig(DEFAULT_CONFIG, currentLists);
+        const rows = syncRowsWithBoard([], currentLists, config);
+        const createRes = await axios.post(
+          `${API_URL}/api/board/project/${projectId}/sheets`,
+          { name: 'Bảng lương ảnh', config, rows },
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const created: ProjectSheet = {
+          ...createRes.data,
+          config: normalizeConfig(createRes.data.config, currentLists),
+          rows: Array.isArray(createRes.data.rows) ? createRes.data.rows : [],
+        };
+        setWorkbook(created);
+        cacheWorkbook(created);
       } else {
-        setSheets(fetched);
-        cacheSheets(fetched);
-        setActiveSheetId((prev) => {
-          if (initialSheetId && fetched.some((s) => s.id === initialSheetId)) return initialSheetId;
-          if (prev && fetched.some((s) => s.id === prev)) return prev;
-          return fetched[0].id;
-        });
-      }
-      initializedRef.current = true;
-    } catch (err) {
-      console.error('Failed to load sheets:', err);
-      if (sheets.length === 0) {
-        const localSheet = await createDefaultSheetOnServer(lists);
-        if (localSheet) {
-          setSheets([localSheet]);
-          cacheSheets([localSheet]);
-          setActiveSheetId(localSheet.id);
+        // Merge primary workbook (if user previously created multiple sheets, preserve primary cleanly)
+        const primary = fetchedList[0];
+        const config = normalizeConfig(primary.config, currentLists);
+        let rows: SheetRow[] = Array.isArray(primary.rows) ? primary.rows : [];
+        let changed = false;
+
+        if (config.autoSyncBoard && currentLists.length > 0) {
+          const synced = syncRowsWithBoard(rows, currentLists, config);
+          if (JSON.stringify(synced) !== JSON.stringify(rows)) {
+            rows = synced;
+            changed = true;
+          }
+        }
+
+        const merged: ProjectSheet = {
+          ...primary,
+          config,
+          rows,
+        };
+        setWorkbook(merged);
+        cacheWorkbook(merged);
+        if (changed) {
+          scheduleSave(merged);
         }
       }
+      setLoadedVersion((v) => v + 1);
+    } catch (err) {
+      console.error('Failed to load workbook:', err);
+      const currentLists = listsRef.current;
+      const config = normalizeConfig(DEFAULT_CONFIG, currentLists);
+      const rows = syncRowsWithBoard([], currentLists, config);
+      const fallback: ProjectSheet = {
+        id: `local-${projectId}`,
+        projectId,
+        name: 'Bảng lương ảnh',
+        config,
+        rows,
+      };
+      setWorkbook((prev) => prev || fallback);
+      setLoadedVersion((v) => v + 1);
     } finally {
       setLoading(false);
     }
-  }, [projectId, lists, initialSheetId, createDefaultSheetOnServer, cacheSheets]);
+  }, [projectId, cacheWorkbook, scheduleSave]);
 
   useEffect(() => {
-    if (!initializedRef.current && projectId) {
-      loadSheets();
-    }
-  }, [projectId, loadSheets]);
+    loadWorkbook();
+  }, [loadWorkbook]);
 
   // Listen for realtime sheet updates from other tabs or other users
   useEffect(() => {
@@ -453,249 +489,204 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       if (event.projectId !== projectId) return;
       if (event.actorSocketId && event.actorSocketId === mySocketId) return;
 
-      if (event.type === 'sheet:created' && event.payload) {
+      if ((event.type === 'sheet:updated' || event.type === 'sheet:created') && event.payload) {
         const incoming: ProjectSheet = {
           ...event.payload,
-          config: normalizeConfig(event.payload.config, lists),
+          config: normalizeConfig(event.payload.config, listsRef.current),
           rows: Array.isArray(event.payload.rows) ? event.payload.rows : [],
         };
-        setSheets((prev) => {
-          if (prev.some((s) => s.id === incoming.id)) return prev;
-          const next = [...prev, incoming];
-          cacheSheets(next);
-          return next;
+        setWorkbook((prev) => {
+          if (prev && prev.id !== incoming.id && !prev.id.startsWith('local-')) {
+            return prev;
+          }
+          cacheWorkbook(incoming);
+          return incoming;
         });
-      } else if (event.type === 'sheet:updated' && event.payload) {
-        const incoming: ProjectSheet = {
-          ...event.payload,
-          config: normalizeConfig(event.payload.config, lists),
-          rows: Array.isArray(event.payload.rows) ? event.payload.rows : [],
-        };
-        setSheets((prev) => {
-          const next = prev.map((s) => (s.id === incoming.id ? incoming : s));
-          cacheSheets(next);
-          return next;
-        });
-      } else if (event.type === 'sheet:deleted' && event.payload?.sheetId) {
-        const deletedId = event.payload.sheetId;
-        setSheets((prev) => {
-          const next = prev.filter((s) => s.id !== deletedId);
-          cacheSheets(next);
-          return next;
-        });
-        setActiveSheetId((prev) => (prev === deletedId ? null : prev));
       }
     });
-  }, [subscribeBoardUpdate, projectId, mySocketId, lists, cacheSheets]);
+  }, [subscribeBoardUpdate, projectId, mySocketId, cacheWorkbook]);
 
-  // Ensure activeSheetId always points to a valid sheet
-  const activeSheet = useMemo(() => {
-    if (sheets.length === 0) return null;
-    return sheets.find((s) => s.id === activeSheetId) || sheets[0];
-  }, [sheets, activeSheetId]);
-
-  const updateActiveSheet = useCallback(
+  const updateWorkbook = useCallback(
     (updater: (sheet: ProjectSheet) => ProjectSheet, persist = true) => {
-      if (!activeSheet) return;
-      const updated = updater(activeSheet);
-      setSheets((prev) => {
-        const next = prev.map((s) => (s.id === updated.id ? updated : s));
-        cacheSheets(next);
-        return next;
+      setWorkbook((prev) => {
+        if (!prev) return prev;
+        const updated = updater(prev);
+        cacheWorkbook(updated);
+        if (persist) {
+          scheduleSave(updated);
+        }
+        return updated;
       });
-      if (persist) {
-        scheduleSave(updated);
-      }
     },
-    [activeSheet, cacheSheets, scheduleSave]
+    [cacheWorkbook, scheduleSave]
   );
 
-  // Auto-sync active sheet whenever board lists/tasks change (e.g. moving a card into "An đã xong")
+  // Automatic LIVE synchronization whenever Kanban Board changes OR workbook finishes loading!
   useEffect(() => {
-    if (!initializedRef.current || !activeSheet || !activeSheet.config.autoSyncBoard || lists.length === 0) {
-      return;
-    }
-    const nextRows = syncRowsWithBoard(activeSheet.rows, lists, activeSheet.config);
-    const prevKey = JSON.stringify(activeSheet.rows);
-    const nextKey = JSON.stringify(nextRows);
-    if (prevKey !== nextKey) {
-      updateActiveSheet((s) => ({ ...s, rows: nextRows }), true);
-    }
-  }, [listsSignature]);
+    if (loadedVersion === 0 || lists.length === 0) return;
+    setWorkbook((prev) => {
+      if (!prev || !prev.config.autoSyncBoard) return prev;
+      const nextConfig = normalizeConfig(prev.config, lists);
+      const nextRows = syncRowsWithBoard(prev.rows, lists, nextConfig);
+      const sameConfig = JSON.stringify(nextConfig) === JSON.stringify(prev.config);
+      const sameRows = JSON.stringify(nextRows) === JSON.stringify(prev.rows);
+      if (sameConfig && sameRows) return prev;
 
-  const handleManualSyncBoard = () => {
-    if (!activeSheet) return;
-    const nextRows = syncRowsWithBoard(activeSheet.rows, lists, activeSheet.config);
-    updateActiveSheet((s) => ({ ...s, rows: nextRows }), true);
-    toast.success(`Đã đồng bộ ${nextRows.length} dòng từ Board!`);
-  };
-
-  const handleToggleIncludedList = (listId: string) => {
-    if (!activeSheet) return;
-    const current = activeSheet.config.includedListIds || [];
-    const nextIds = current.includes(listId)
-      ? current.filter((id) => id !== listId)
-      : [...current, listId];
-    const nextConfig: SheetConfig = { ...activeSheet.config, includedListIds: nextIds };
-    const nextRows = syncRowsWithBoard(activeSheet.rows, lists, nextConfig);
-    updateActiveSheet((s) => ({ ...s, config: nextConfig, rows: nextRows }), true);
-  };
-
-  const handleUpdateConfig = (patch: Partial<SheetConfig>, resync = false) => {
-    if (!activeSheet) return;
-    const nextConfig: SheetConfig = { ...activeSheet.config, ...patch };
-    const nextRows = resync ? syncRowsWithBoard(activeSheet.rows, lists, nextConfig) : activeSheet.rows;
-    updateActiveSheet((s) => ({ ...s, config: nextConfig, rows: nextRows }), true);
-  };
-
-  const handleUpdateCell = (rowId: string, patch: Partial<SheetRow>) => {
-    updateActiveSheet(
-      (s) => ({
-        ...s,
-        rows: s.rows.map((r) => (r.id === rowId ? { ...r, ...patch } : r)),
-      }),
-      true
-    );
-  };
-
-  const handleAddEmptyRow = (customDate?: string) => {
-    if (!activeSheet) return;
-    const targetDate =
-      customDate ||
-      (dateFilter !== 'ALL' && dateFilter !== 'Chưa ghi ngày' ? dateFilter : format(new Date(), 'dd/MM/yyyy'));
-    const newRow: SheetRow = {
-      id: `row-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      taskCode: '',
-      worker: workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' ? workerFilter : '',
-      sourceListId: null,
-      sourceListTitle: 'Nhập tay',
-      sourceTaskId: null,
-      date: targetDate,
-      images: activeSheet.config.defaultImagesPerTask,
-      pricePerImage: null,
-      note: '',
-      paid: false,
-    };
-    updateActiveSheet((s) => ({ ...s, rows: [...s.rows, newRow] }), true);
-    setCollapsedDates((prev) => ({ ...prev, [normalizeDateLabel(targetDate)]: false }));
-  };
-
-  const handleToggleDayPaid = (rowIds: string[], nextPaid: boolean) => {
-    const idSet = new Set(rowIds);
-    updateActiveSheet(
-      (s) => ({
-        ...s,
-        rows: s.rows.map((r) => (idSet.has(r.id) ? { ...r, paid: nextPaid } : r)),
-      }),
-      true
-    );
-  };
-
-  const handleBulkPaste = () => {
-    if (!activeSheet) return;
-    const tokens = pasteText
-      .split(/[\n,;\t\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (tokens.length === 0) {
-      toast.error('Chưa có mã task nào để dán!');
-      return;
-    }
-
-    const pasteDate = isoToDdmmyyyy(pasteDateIso);
-    const newRows: SheetRow[] = tokens.map((code, idx) => ({
-      id: `row-paste-${Date.now()}-${idx}`,
-      taskCode: code,
-      worker: pasteWorker.trim(),
-      sourceListId: null,
-      sourceListTitle: 'Dán nhanh',
-      sourceTaskId: null,
-      date: pasteDate,
-      images: activeSheet.config.defaultImagesPerTask,
-      pricePerImage: null,
-      note: '',
-      paid: false,
-    }));
-
-    updateActiveSheet((s) => ({ ...s, rows: [...s.rows, ...newRows] }), true);
-    setPasteText('');
-    setShowPasteBox(false);
-    toast.success(`Đã thêm ${newRows.length} task vào ngày ${pasteDate} (${newRows.length * activeSheet.config.defaultImagesPerTask} ảnh)!`);
-  };
-
-  const handleDeleteRow = (rowId: string) => {
-    updateActiveSheet((s) => ({ ...s, rows: s.rows.filter((r) => r.id !== rowId) }), true);
-  };
-
-  const handleCreateNewSheet = async () => {
-    const sheetNumber = sheets.length + 1;
-    const created = await createDefaultSheetOnServer(lists, `Bảng ${sheetNumber}`);
-    if (created) {
-      setSheets((prev) => {
-        const next = [...prev, created];
-        cacheSheets(next);
-        return next;
-      });
-      setActiveSheetId(created.id);
-      toast.success(`Đã tạo "${created.name}"`);
-    }
-  };
-
-  const handleFinishRenameSheet = async () => {
-    if (!renamingSheetId) return;
-    const trimmed = renameValue.trim();
-    const target = sheets.find((s) => s.id === renamingSheetId);
-    setRenamingSheetId(null);
-    if (!trimmed || !target || trimmed === target.name) return;
-
-    const updated = { ...target, name: trimmed };
-    setSheets((prev) => {
-      const next = prev.map((s) => (s.id === updated.id ? updated : s));
-      cacheSheets(next);
-      return next;
+      const updated: ProjectSheet = { ...prev, config: nextConfig, rows: nextRows };
+      cacheWorkbook(updated);
+      scheduleSave(updated);
+      return updated;
     });
-    await persistSheetNow(updated);
-    toast.success('Đã đổi tên bảng!');
-  };
+  }, [listsSignature, loadedVersion, lists, cacheWorkbook, scheduleSave]);
 
-  const handleDeleteSheet = async (sheetId: string) => {
-    if (sheets.length <= 1) {
-      toast.error('Cần giữ lại ít nhất 1 bảng tính!');
-      return;
-    }
-    const target = sheets.find((s) => s.id === sheetId);
-    if (!window.confirm(`Xóa bảng "${target?.name || ''}"?`)) return;
+  const config = workbook?.config || DEFAULT_CONFIG;
+  const allRows = workbook?.rows || [];
 
-    const remaining = sheets.filter((s) => s.id !== sheetId);
-    setSheets(remaining);
-    cacheSheets(remaining);
-    if (activeSheetId === sheetId) {
-      setActiveSheetId(remaining[0]?.id || null);
-    }
-
-    if (!sheetId.startsWith('local-')) {
-      try {
-        const token = localStorage.getItem('token');
-        await axios.delete(`${API_URL}/api/board/project/${projectId}/sheets/${sheetId}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-      } catch {
-        toast.error('Lỗi xóa bảng trên server');
+  // Build per-day sheet tabs list (every day with tasks + custom created day tabs)
+  const daySheets = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        dateLabel: string;
+        sortKey: number;
+        rows: SheetRow[];
+        tasks: number;
+        images: number;
+        gross: number;
+        deduction: number;
+        net: number;
+        paidNet: number;
+        allPaid: boolean;
+        workerBreakdown: Array<{ worker: string; tasks: number; images: number; gross: number; net: number }>;
       }
+    >();
+
+    const ensureDay = (dateLabel: string) => {
+      let item = map.get(dateLabel);
+      if (!item) {
+        item = {
+          dateLabel,
+          sortKey: parseDateToSortKey(dateLabel),
+          rows: [],
+          tasks: 0,
+          images: 0,
+          gross: 0,
+          deduction: 0,
+          net: 0,
+          paidNet: 0,
+          allPaid: false,
+          workerBreakdown: [],
+        };
+        map.set(dateLabel, item);
+      }
+      return item;
+    };
+
+    for (const d of config.customDates || []) {
+      ensureDay(normalizeDateLabel(d));
     }
-  };
 
-  // Calculations
-  const config = activeSheet?.config || DEFAULT_CONFIG;
-  const allRows = activeSheet?.rows || [];
+    for (const row of allRows) {
+      const label = normalizeDateLabel(row.date);
+      ensureDay(label).rows.push(row);
+    }
 
+    // Ensure at least today exists as a tab if workbook is completely empty
+    if (map.size === 0) {
+      ensureDay(format(new Date(), 'dd/MM/yyyy'));
+    }
+
+    return Array.from(map.values())
+      .map((day) => {
+        const perWorker = new Map<string, { worker: string; tasks: number; images: number; gross: number }>();
+        let images = 0;
+        let gross = 0;
+        let paidNet = 0;
+        let allPaid = day.rows.length > 0;
+
+        for (const r of day.rows) {
+          const imgs = Math.max(0, Number(r.images) || 0);
+          const unitPrice = r.pricePerImage ?? config.pricePerImage;
+          const rowGross = imgs * unitPrice;
+          const rowDed = Math.round(rowGross * (config.deductionPercent / 100));
+          const rowNet = rowGross - rowDed;
+
+          images += imgs;
+          gross += rowGross;
+          if (r.paid) paidNet += rowNet;
+          else allPaid = false;
+
+          const wName = r.worker.trim() || 'Chưa gán';
+          const wCur = perWorker.get(wName) || { worker: wName, tasks: 0, images: 0, gross: 0 };
+          wCur.tasks += 1;
+          wCur.images += imgs;
+          wCur.gross += rowGross;
+          perWorker.set(wName, wCur);
+        }
+
+        const deduction = Math.round(gross * (config.deductionPercent / 100));
+        const net = gross - deduction;
+        const workerBreakdown = Array.from(perWorker.values()).map((w) => {
+          const wDed = Math.round(w.gross * (config.deductionPercent / 100));
+          return { ...w, net: w.gross - wDed };
+        });
+
+        return {
+          ...day,
+          tasks: day.rows.length,
+          images,
+          gross,
+          deduction,
+          net,
+          paidNet,
+          allPaid,
+          workerBreakdown,
+        };
+      })
+      .sort((a, b) => (dateSortOrder === 'desc' ? b.sortKey - a.sortKey : a.sortKey - b.sortKey));
+  }, [allRows, config.customDates, config.pricePerImage, config.deductionPercent, dateSortOrder]);
+
+  // Keep activeTab valid (default to most recent day sheet on open!)
+  useEffect(() => {
+    if (activeTab === 'SUMMARY') return;
+    if (activeTab && daySheets.some((d) => d.dateLabel === activeTab)) return;
+    if (daySheets.length > 0) {
+      setActiveTab(daySheets[0].dateLabel);
+    }
+  }, [activeTab, daySheets]);
+
+  // Keep bulk paste date synced with currently open day sheet
+  useEffect(() => {
+    if (activeTab && activeTab !== 'SUMMARY' && activeTab !== 'Chưa ghi ngày') {
+      setPasteDateIso(ddmmyyyyToIso(activeTab));
+    }
+  }, [activeTab]);
+
+  const isSummaryTab = activeTab === 'SUMMARY';
+  const currentDaySheet = useMemo(
+    () => (!isSummaryTab ? daySheets.find((d) => d.dateLabel === activeTab) || daySheets[0] || null : null),
+    [isSummaryTab, daySheets, activeTab]
+  );
+
+  // Rows scoped to active tab (either single day's sheet OR all days in SUMMARY)
+  const tabBaseRows = useMemo(() => {
+    if (isSummaryTab) {
+      return [...allRows].sort((a, b) => {
+        const ka = parseDateToSortKey(a.date);
+        const kb = parseDateToSortKey(b.date);
+        return dateSortOrder === 'desc' ? kb - ka : ka - kb;
+      });
+    }
+    return currentDaySheet?.rows || [];
+  }, [isSummaryTab, allRows, currentDaySheet, dateSortOrder]);
+
+  // Worker breakdown for the active sheet tab
   const workerSummaries = useMemo(() => {
     const map = new Map<
       string,
       { worker: string; key: string; tasks: number; images: number; gross: number; deduction: number; net: number }
     >();
-    for (const row of allRows) {
-      if (dateFilter !== 'ALL' && normalizeDateLabel(row.date) !== dateFilter) continue;
+    for (const row of tabBaseRows) {
       const label = row.worker.trim() || 'Chưa gán';
       const key = row.worker.trim() || 'UNASSIGNED';
       const unitPrice = row.pricePerImage ?? config.pricePerImage;
@@ -710,159 +701,90 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
     }
     return Array.from(map.values()).map((item) => {
       const deduction = Math.round(item.gross * (config.deductionPercent / 100));
-      return {
-        ...item,
-        deduction,
-        net: item.gross - deduction,
-      };
+      return { ...item, deduction, net: item.gross - deduction };
     });
-  }, [allRows, dateFilter, config.pricePerImage, config.deductionPercent]);
+  }, [tabBaseRows, config.pricePerImage, config.deductionPercent]);
 
-  const dateSummaries = useMemo(() => {
-    const map = new Map<
-      string,
-      { dateLabel: string; sortKey: number; tasks: number; images: number; gross: number; deduction: number; net: number }
-    >();
-    for (const row of allRows) {
-      if (workerFilter === 'UNASSIGNED' && row.worker.trim() !== '') continue;
-      if (workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' && row.worker.trim() !== workerFilter) continue;
-      const dateLabel = normalizeDateLabel(row.date);
-      const unitPrice = row.pricePerImage ?? config.pricePerImage;
-      const imgs = Math.max(0, Number(row.images) || 0);
-      const gross = imgs * unitPrice;
-
-      const cur = map.get(dateLabel) || {
-        dateLabel,
-        sortKey: parseDateToSortKey(dateLabel),
-        tasks: 0,
-        images: 0,
-        gross: 0,
-        deduction: 0,
-        net: 0,
-      };
-      cur.tasks += 1;
-      cur.images += imgs;
-      cur.gross += gross;
-      map.set(dateLabel, cur);
-    }
-    return Array.from(map.values())
-      .map((item) => {
-        const deduction = Math.round(item.gross * (config.deductionPercent / 100));
-        return {
-          ...item,
-          deduction,
-          net: item.gross - deduction,
-        };
-      })
-      .sort((a, b) => (dateSortOrder === 'desc' ? b.sortKey - a.sortKey : a.sortKey - b.sortKey));
-  }, [allRows, workerFilter, dateSortOrder, config.pricePerImage, config.deductionPercent]);
-
+  // Filtered rows inside active tab
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allRows
-      .filter((row) => {
-        if (workerFilter === 'UNASSIGNED' && row.worker.trim() !== '') return false;
-        if (workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' && row.worker.trim() !== workerFilter) return false;
-        if (dateFilter !== 'ALL' && normalizeDateLabel(row.date) !== dateFilter) return false;
-        if (!q) return true;
-        return (
-          row.taskCode.toLowerCase().includes(q) ||
-          row.worker.toLowerCase().includes(q) ||
-          (row.sourceListTitle || '').toLowerCase().includes(q) ||
-          row.note.toLowerCase().includes(q) ||
-          row.date.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        const ka = parseDateToSortKey(a.date);
-        const kb = parseDateToSortKey(b.date);
-        if (ka === kb) return 0;
-        return dateSortOrder === 'desc' ? kb - ka : ka - kb;
-      });
-  }, [allRows, workerFilter, dateFilter, dateSortOrder, searchQuery]);
+    return tabBaseRows.filter((row) => {
+      if (workerFilter === 'UNASSIGNED' && row.worker.trim() !== '') return false;
+      if (workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' && row.worker.trim() !== workerFilter) return false;
+      if (!q) return true;
+      return (
+        row.taskCode.toLowerCase().includes(q) ||
+        row.worker.toLowerCase().includes(q) ||
+        (row.sourceListTitle || '').toLowerCase().includes(q) ||
+        row.note.toLowerCase().includes(q) ||
+        row.date.toLowerCase().includes(q)
+      );
+    });
+  }, [tabBaseRows, workerFilter, searchQuery]);
 
-  const groupedByDate = useMemo(() => {
-    const groups = new Map<
-      string,
-      {
-        dateLabel: string;
-        sortKey: number;
-        rows: SheetRow[];
-        tasks: number;
-        images: number;
-        gross: number;
-        deduction: number;
-        net: number;
-        allPaid: boolean;
-        workerBreakdown: Array<{ worker: string; tasks: number; images: number; net: number }>;
-      }
-    >();
-
-    for (const row of filteredRows) {
-      const dateLabel = normalizeDateLabel(row.date);
-      let grp = groups.get(dateLabel);
-      if (!grp) {
-        grp = {
-          dateLabel,
-          sortKey: parseDateToSortKey(dateLabel),
-          rows: [],
-          tasks: 0,
-          images: 0,
-          gross: 0,
-          deduction: 0,
-          net: 0,
-          allPaid: true,
-          workerBreakdown: [],
-        };
-        groups.set(dateLabel, grp);
-      }
-      grp.rows.push(row);
-    }
-
-    return Array.from(groups.values())
-      .map((grp) => {
-        const perWorker = new Map<string, { worker: string; tasks: number; images: number; gross: number }>();
+  // Filtered day summaries for SUMMARY tab (respecting workerFilter & searchQuery)
+  const filteredDaySummaries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return daySheets
+      .map((day) => {
+        const rows = day.rows.filter((row) => {
+          if (workerFilter === 'UNASSIGNED' && row.worker.trim() !== '') return false;
+          if (workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' && row.worker.trim() !== workerFilter) return false;
+          if (!q) return true;
+          return (
+            day.dateLabel.toLowerCase().includes(q) ||
+            row.taskCode.toLowerCase().includes(q) ||
+            row.worker.toLowerCase().includes(q) ||
+            row.note.toLowerCase().includes(q)
+          );
+        });
         let images = 0;
         let gross = 0;
-        let allPaid = grp.rows.length > 0;
+        let paidNet = 0;
+        let allPaid = rows.length > 0;
+        const perWorker = new Map<string, { worker: string; tasks: number; gross: number }>();
 
-        for (const r of grp.rows) {
+        for (const r of rows) {
           const imgs = Math.max(0, Number(r.images) || 0);
           const unitPrice = r.pricePerImage ?? config.pricePerImage;
-          const rowGross = imgs * unitPrice;
+          const rg = imgs * unitPrice;
+          const rd = Math.round(rg * (config.deductionPercent / 100));
           images += imgs;
-          gross += rowGross;
-          if (!r.paid) allPaid = false;
+          gross += rg;
+          if (r.paid) paidNet += rg - rd;
+          else allPaid = false;
 
-          const wName = r.worker.trim() || 'Chưa gán';
-          const wCur = perWorker.get(wName) || { worker: wName, tasks: 0, images: 0, gross: 0 };
-          wCur.tasks += 1;
-          wCur.images += imgs;
-          wCur.gross += rowGross;
-          perWorker.set(wName, wCur);
+          const wn = r.worker.trim() || 'Chưa gán';
+          const wc = perWorker.get(wn) || { worker: wn, tasks: 0, gross: 0 };
+          wc.tasks += 1;
+          wc.gross += rg;
+          perWorker.set(wn, wc);
         }
-
         const deduction = Math.round(gross * (config.deductionPercent / 100));
         const net = gross - deduction;
-        const workerBreakdown = Array.from(perWorker.values()).map((w) => {
-          const wDed = Math.round(w.gross * (config.deductionPercent / 100));
-          return { worker: w.worker, tasks: w.tasks, images: w.images, net: w.gross - wDed };
-        });
+        const workerBreakdown = Array.from(perWorker.values()).map((w) => ({
+          worker: w.worker,
+          tasks: w.tasks,
+          net: w.gross - Math.round(w.gross * (config.deductionPercent / 100)),
+        }));
 
         return {
-          ...grp,
-          tasks: grp.rows.length,
+          ...day,
+          rows,
+          tasks: rows.length,
           images,
           gross,
           deduction,
           net,
+          paidNet,
           allPaid,
           workerBreakdown,
         };
       })
-      .sort((a, b) => (dateSortOrder === 'desc' ? b.sortKey - a.sortKey : a.sortKey - b.sortKey));
-  }, [filteredRows, dateSortOrder, config.pricePerImage, config.deductionPercent]);
+      .filter((d) => d.tasks > 0 || (workerFilter === 'ALL' && !q));
+  }, [daySheets, workerFilter, searchQuery, config.pricePerImage, config.deductionPercent]);
 
+  // Totals for active tab KPI cards
   const totals = useMemo(() => {
     let tasks = 0;
     let images = 0;
@@ -884,8 +806,229 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
     return { tasks, images, gross, deduction, net, paidNet, unpaidNet: net - paidNet };
   }, [filteredRows, config.pricePerImage, config.deductionPercent]);
 
+  // Actions
+  const handleManualSyncBoard = () => {
+    if (!workbook) return;
+    const nextConfig = normalizeConfig(workbook.config, lists);
+    const nextRows = syncRowsWithBoard(workbook.rows, lists, nextConfig);
+    updateWorkbook((s) => ({ ...s, config: nextConfig, rows: nextRows }), true);
+    toast.success(`Đã đồng bộ ${nextRows.length} task từ Board vào các bảng ngày!`);
+  };
+
+  const handleToggleIncludedList = (listId: string) => {
+    if (!workbook) return;
+    const current = workbook.config.includedListIds || [];
+    const excluded = new Set(workbook.config.excludedListIds || []);
+    let nextIds: string[];
+    if (current.includes(listId)) {
+      nextIds = current.filter((id) => id !== listId);
+      excluded.add(listId);
+    } else {
+      nextIds = [...current, listId];
+      excluded.delete(listId);
+    }
+    const nextConfig: SheetConfig = {
+      ...workbook.config,
+      includedListIds: nextIds,
+      excludedListIds: Array.from(excluded),
+      hasConfiguredLists: true,
+    };
+    const nextRows = syncRowsWithBoard(workbook.rows, lists, nextConfig);
+    updateWorkbook((s) => ({ ...s, config: nextConfig, rows: nextRows }), true);
+  };
+
+  const handleUpdateConfig = (patch: Partial<SheetConfig>, resync = false) => {
+    if (!workbook) return;
+    const nextConfig: SheetConfig = { ...workbook.config, ...patch };
+    const nextRows = resync ? syncRowsWithBoard(workbook.rows, lists, nextConfig) : workbook.rows;
+    updateWorkbook((s) => ({ ...s, config: nextConfig, rows: nextRows }), true);
+  };
+
+  const handleUpdateCell = (rowId: string, patch: Partial<SheetRow>) => {
+    updateWorkbook(
+      (s) => ({
+        ...s,
+        rows: s.rows.map((r) => (r.id === rowId ? { ...r, ...patch } : r)),
+      }),
+      true
+    );
+  };
+
+  const handleAddEmptyRow = (customDate?: string) => {
+    if (!workbook) return;
+    const targetDate =
+      customDate ||
+      (!isSummaryTab && activeTab && activeTab !== 'Chưa ghi ngày'
+        ? activeTab
+        : format(new Date(), 'dd/MM/yyyy'));
+    const newRow: SheetRow = {
+      id: `row-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      taskCode: '',
+      worker: workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' ? workerFilter : '',
+      sourceListId: null,
+      sourceListTitle: 'Nhập tay',
+      sourceTaskId: null,
+      date: targetDate,
+      images: workbook.config.defaultImagesPerTask,
+      pricePerImage: null,
+      note: '',
+      paid: false,
+    };
+    updateWorkbook((s) => ({ ...s, rows: [...s.rows, newRow] }), true);
+    setActiveTab(targetDate);
+  };
+
+  const handleCreateDayTab = (isoDate: string) => {
+    if (!workbook) return;
+    const label = isoToDdmmyyyy(isoDate);
+    const existingDates = workbook.config.customDates || [];
+    if (!existingDates.includes(label)) {
+      updateWorkbook(
+        (s) => ({
+          ...s,
+          config: {
+            ...s.config,
+            customDates: [...existingDates, label],
+          },
+        }),
+        true
+      );
+    }
+    setActiveTab(label);
+    setShowAddDayPicker(false);
+    toast.success(`Đã mở bảng ngày ${label}`);
+  };
+
+  const handleDeleteDayTab = (dateLabel: string) => {
+    if (!workbook) return;
+    const targetDay = daySheets.find((d) => d.dateLabel === dateLabel);
+    const manualCount = (targetDay?.rows || []).filter((r) => !r.sourceTaskId).length;
+    const syncedCount = (targetDay?.rows || []).filter((r) => Boolean(r.sourceTaskId)).length;
+
+    if (syncedCount > 0) {
+      toast.error(`Ngày ${dateLabel} đang có ${syncedCount} task đồng bộ từ Board nên không thể xóa bảng ngày này.`);
+      return;
+    }
+
+    if (manualCount > 0 && !window.confirm(`Xóa bảng ngày ${dateLabel} cùng ${manualCount} dòng nhập tay?`)) {
+      return;
+    }
+
+    updateWorkbook(
+      (s) => ({
+        ...s,
+        config: {
+          ...s.config,
+          customDates: (s.config.customDates || []).filter((d) => normalizeDateLabel(d) !== dateLabel),
+        },
+        rows: s.rows.filter((r) => normalizeDateLabel(r.date) !== dateLabel),
+      }),
+      true
+    );
+    if (activeTab === dateLabel) {
+      setActiveTab('SUMMARY');
+    }
+    toast.success(`Đã xóa bảng ngày ${dateLabel}`);
+  };
+
+  const handleToggleDayPaid = (rowIds: string[], nextPaid: boolean) => {
+    const idSet = new Set(rowIds);
+    updateWorkbook(
+      (s) => ({
+        ...s,
+        rows: s.rows.map((r) => (idSet.has(r.id) ? { ...r, paid: nextPaid } : r)),
+      }),
+      true
+    );
+  };
+
+  const handleBulkPaste = () => {
+    if (!workbook) return;
+    const tokens = pasteText
+      .split(/[\n,;\t\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      toast.error('Chưa có mã task nào để dán!');
+      return;
+    }
+
+    const pasteDate = isoToDdmmyyyy(pasteDateIso);
+    const newRows: SheetRow[] = tokens.map((code, idx) => ({
+      id: `row-paste-${Date.now()}-${idx}`,
+      taskCode: code,
+      worker: pasteWorker.trim(),
+      sourceListId: null,
+      sourceListTitle: 'Dán nhanh',
+      sourceTaskId: null,
+      date: pasteDate,
+      images: workbook.config.defaultImagesPerTask,
+      pricePerImage: null,
+      note: '',
+      paid: false,
+    }));
+
+    updateWorkbook((s) => ({ ...s, rows: [...s.rows, ...newRows] }), true);
+    setPasteText('');
+    setShowPasteBox(false);
+    setActiveTab(pasteDate);
+    toast.success(`Đã thêm ${newRows.length} task vào bảng ngày ${pasteDate}!`);
+  };
+
+  const handleDeleteRow = (rowId: string) => {
+    updateWorkbook((s) => ({ ...s, rows: s.rows.filter((r) => r.id !== rowId) }), true);
+  };
+
   const handleExportCsv = () => {
-    if (!activeSheet) return;
+    const escapeCsv = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
+
+    if (isSummaryTab && summaryMode === 'byDay') {
+      const headers = [
+        'STT',
+        'Ngày',
+        'Thứ',
+        'Số Task',
+        'Số Ảnh',
+        'Thành tiền (VNĐ)',
+        `Khấu trừ ${config.deductionPercent}% (VNĐ)`,
+        'Thực nhận (VNĐ)',
+        'Trạng thái',
+      ];
+      const lines = [headers.map(escapeCsv).join(',')];
+      filteredDaySummaries.forEach((d, idx) => {
+        lines.push(
+          [
+            idx + 1,
+            d.dateLabel,
+            getWeekdayLabel(d.dateLabel),
+            d.tasks,
+            d.images,
+            d.gross,
+            -d.deduction,
+            d.net,
+            d.allPaid ? 'Đã trả hết' : 'Chưa trả hết',
+          ]
+            .map(escapeCsv)
+            .join(',')
+        );
+      });
+      lines.push(
+        ['TỔNG CỘNG', `${filteredDaySummaries.length} ngày`, '', totals.tasks, totals.images, totals.gross, -totals.deduction, totals.net, '']
+          .map(escapeCsv)
+          .join(',')
+      );
+
+      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${projectName || 'NoteJob'}_TongHop_${format(new Date(), 'yyyyMMdd')}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success('Đã xuất file Excel Tổng hợp (.csv)!');
+      return;
+    }
+
     const headers = [
       'STT',
       'Mã Task',
@@ -900,10 +1043,8 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       'Đã trả',
       'Ghi chú',
     ];
-    const escapeCsv = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
     const lines = [headers.map(escapeCsv).join(',')];
-
-    const pushRow = (row: SheetRow, idx: number) => {
+    filteredRows.forEach((row, idx) => {
       const imgs = Math.max(0, Number(row.images) || 0);
       const unitPrice = row.pricePerImage ?? config.pricePerImage;
       const rowGross = imgs * unitPrice;
@@ -911,7 +1052,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       const rowNet = rowGross - rowDeduction;
       lines.push(
         [
-          idx,
+          idx + 1,
           row.taskCode,
           row.worker,
           row.sourceListTitle || '',
@@ -927,44 +1068,14 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
           .map(escapeCsv)
           .join(',')
       );
-    };
-
-    if (groupByDate && groupedByDate.length > 0) {
-      let runningIdx = 1;
-      for (const group of groupedByDate) {
-        for (const row of group.rows) {
-          pushRow(row, runningIdx++);
-        }
-        lines.push(
-          [
-            '',
-            `CỘNG NGÀY ${group.dateLabel}`,
-            `${group.tasks} task`,
-            '',
-            group.dateLabel,
-            group.images,
-            '',
-            group.gross,
-            -group.deduction,
-            group.net,
-            group.allPaid ? 'Đã trả hết' : '',
-            '',
-          ]
-            .map(escapeCsv)
-            .join(',')
-        );
-      }
-    } else {
-      filteredRows.forEach((row, idx) => pushRow(row, idx + 1));
-    }
-
+    });
     lines.push(
       [
         'TỔNG',
         `${totals.tasks} task`,
         '',
         '',
-        '',
+        isSummaryTab ? 'Tất cả ngày' : activeTab,
         totals.images,
         '',
         totals.gross,
@@ -977,95 +1088,42 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         .join(',')
     );
 
+    const safeTag = isSummaryTab ? 'TatCa' : activeTab.replace(/[^\d]/g, '-');
     const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${projectName || 'NoteJob'}_${activeSheet.name}_${format(new Date(), 'yyyyMMdd')}.csv`;
+    a.download = `${projectName || 'NoteJob'}_Ngay_${safeTag}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    toast.success('Đã xuất file Excel (.csv)!');
+    toast.success(`Đã xuất Excel ${isSummaryTab ? 'tất cả' : `ngày ${activeTab}`} (.csv)!`);
   };
 
   const handleCopyTsv = async () => {
-    const header = [
-      'STT',
-      'Mã Task',
-      'Người làm',
-      'Nguồn',
-      'Ngày',
-      'Số ảnh',
-      'Đơn giá',
-      'Thành tiền',
-      `Trừ ${config.deductionPercent}%`,
-      'Thực nhận',
-      'Ghi chú',
-    ].join('\t');
-
-    const body: string[] = [];
-    const formatTsvRow = (row: SheetRow, idx: number) => {
-      const imgs = Math.max(0, Number(row.images) || 0);
-      const unitPrice = row.pricePerImage ?? config.pricePerImage;
-      const rowGross = imgs * unitPrice;
-      const rowDeduction = Math.round(rowGross * (config.deductionPercent / 100));
-      const rowNet = rowGross - rowDeduction;
-      return [
-        idx,
-        row.taskCode,
-        row.worker,
-        row.sourceListTitle || '',
-        row.date,
-        imgs,
-        unitPrice,
-        rowGross,
-        -rowDeduction,
-        rowNet,
-        row.note,
-      ].join('\t');
-    };
-
-    if (groupByDate && groupedByDate.length > 0) {
-      let runningIdx = 1;
-      for (const group of groupedByDate) {
-        for (const row of group.rows) {
-          body.push(formatTsvRow(row, runningIdx++));
-        }
-        body.push(
-          [
-            '',
-            `CỘNG NGÀY ${group.dateLabel}`,
-            `${group.tasks} task`,
-            '',
-            group.dateLabel,
-            group.images,
-            '',
-            group.gross,
-            -group.deduction,
-            group.net,
-            '',
-          ].join('\t')
-        );
-      }
+    let text = '';
+    if (isSummaryTab && summaryMode === 'byDay') {
+      const header = ['STT', 'Ngày', 'Thứ', 'Số Task', 'Số Ảnh', 'Thành tiền', `Trừ ${config.deductionPercent}%`, 'Thực nhận'].join('\t');
+      const body = filteredDaySummaries.map((d, idx) =>
+        [idx + 1, d.dateLabel, getWeekdayLabel(d.dateLabel), d.tasks, d.images, d.gross, -d.deduction, d.net].join('\t')
+      );
+      const footer = ['TỔNG', `${filteredDaySummaries.length} ngày`, '', totals.tasks, totals.images, totals.gross, -totals.deduction, totals.net].join('\t');
+      text = [header, ...body, footer].join('\n');
     } else {
-      filteredRows.forEach((row, idx) => body.push(formatTsvRow(row, idx + 1)));
+      const header = ['STT', 'Mã Task', 'Người làm', 'Nguồn', 'Ngày', 'Số ảnh', 'Đơn giá', 'Thành tiền', `Trừ ${config.deductionPercent}%`, 'Thực nhận', 'Ghi chú'].join('\t');
+      const body = filteredRows.map((row, idx) => {
+        const imgs = Math.max(0, Number(row.images) || 0);
+        const unitPrice = row.pricePerImage ?? config.pricePerImage;
+        const rowGross = imgs * unitPrice;
+        const rowDeduction = Math.round(rowGross * (config.deductionPercent / 100));
+        const rowNet = rowGross - rowDeduction;
+        return [idx + 1, row.taskCode, row.worker, row.sourceListTitle || '', row.date, imgs, unitPrice, rowGross, -rowDeduction, rowNet, row.note].join('\t');
+      });
+      const footer = ['TỔNG', `${totals.tasks} task`, '', '', isSummaryTab ? 'Tất cả' : activeTab, totals.images, '', totals.gross, -totals.deduction, totals.net, ''].join('\t');
+      text = [header, ...body, footer].join('\n');
     }
 
-    const footer = [
-      'TỔNG',
-      `${totals.tasks} task`,
-      '',
-      '',
-      '',
-      totals.images,
-      '',
-      totals.gross,
-      -totals.deduction,
-      totals.net,
-      '',
-    ].join('\t');
-
     try {
-      await navigator.clipboard.writeText([header, ...body, footer].join('\n'));
+      await navigator.clipboard.writeText(text);
       toast.success('Đã sao chép bảng! Dán (Ctrl+V) thẳng vào Excel hoặc Google Sheets.');
     } catch {
       toast.error('Không thể sao chép vào clipboard');
@@ -1073,16 +1131,14 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
   };
 
   const handleOpenInNewTab = () => {
-    const query = activeSheet?.id ? `?sheetId=${encodeURIComponent(activeSheet.id)}` : '';
+    const query = activeTab ? `?day=${encodeURIComponent(activeTab)}` : '';
     window.open(`/board/${projectId}/sheet${query}`, '_blank', 'noopener,noreferrer');
   };
 
   const handleCellKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, rowIndex: number, colIndex: number) => {
     if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const delta = e.key === 'ArrowUp' ? -1 : 1;
-      const next = document.querySelector<HTMLInputElement>(
-        `[data-sheet-cell="${rowIndex + delta}-${colIndex}"]`
-      );
+      const next = document.querySelector<HTMLInputElement>(`[data-sheet-cell="${rowIndex + delta}-${colIndex}"]`);
       if (next) {
         e.preventDefault();
         next.focus();
@@ -1098,6 +1154,10 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       ? 'excel-shell excel-shell-dock'
       : 'excel-shell excel-shell-overlay';
 
+  const currentTabTitle = isSummaryTab
+    ? `Tổng hợp tất cả các ngày (${daySheets.length} bảng ngày)`
+    : `Bảng ngày ${formatDateHeading(activeTab)}`;
+
   return (
     <div className={containerClass} onClick={(e) => e.stopPropagation()}>
       {/* Top Toolbar */}
@@ -1106,11 +1166,9 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
           <div className="excel-brand">
             <FileSpreadsheet size={20} color="#10b981" />
             <div>
-              <div className="excel-title">
-                {activeSheet?.name || 'Bảng tính lương ảnh'}
-              </div>
+              <div className="excel-title">{currentTabTitle}</div>
               <div className="excel-subtitle">
-                {projectName} • {saving ? 'Đang lưu...' : loading ? 'Đang tải...' : 'Đã đồng bộ'}
+                {projectName} • {saving ? 'Đang lưu...' : loading ? 'Đang tải...' : config.autoSyncBoard ? 'Tự động cập nhật theo Board' : 'Chế độ thủ công'}
               </div>
             </div>
           </div>
@@ -1119,8 +1177,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
             <Calculator size={14} />
             <span>
               1 ảnh = <strong>{formatVnd(config.pricePerImage)}</strong> • 1 task ={' '}
-              <strong>{config.defaultImagesPerTask} ảnh</strong> ({formatVnd(config.defaultImagesPerTask * config.pricePerImage)}) • Trừ{' '}
-              <strong>{config.deductionPercent}%</strong>
+              <strong>{config.defaultImagesPerTask} ảnh</strong> • Trừ <strong>{config.deductionPercent}%</strong>
             </span>
           </div>
         </div>
@@ -1174,15 +1231,105 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         </div>
       </div>
 
-      {/* KPI Summary Cards */}
+      {/* Prominent Per-Day Excel Sheet Tabs Bar */}
+      <div className="excel-day-tabs-strip">
+        <button
+          type="button"
+          className={`excel-day-sheet-tab summary ${isSummaryTab ? 'active' : ''}`}
+          onClick={() => setActiveTab('SUMMARY')}
+          title="Xem bảng tổng hợp tất cả các ngày"
+        >
+          <BarChart3 size={14} />
+          <span>Tổng hợp</span>
+          <span className="excel-day-tab-count">{daySheets.length} ngày</span>
+        </button>
+
+        <div className="excel-day-tabs-divider" />
+
+        <div className="excel-day-tabs-scroll">
+          {daySheets.map((day) => {
+            const isActive = !isSummaryTab && activeTab === day.dateLabel;
+            const hasSynced = day.rows.some((r) => Boolean(r.sourceTaskId));
+            return (
+              <div
+                key={day.dateLabel}
+                className={`excel-day-sheet-tab ${isActive ? 'active' : ''}`}
+                onClick={() => setActiveTab(day.dateLabel)}
+                title={`${formatDateHeading(day.dateLabel)} • ${day.tasks} task • ${day.images} ảnh • Thực nhận: ${formatVnd(day.net)}`}
+              >
+                <Calendar size={13} color={isActive ? '#34d399' : '#38bdf8'} />
+                <span>{day.dateLabel}</span>
+                <span className="excel-day-tab-count">{day.tasks}</span>
+                <span className="excel-day-tab-money">{formatVnd(day.net)}</span>
+                {isActive && !hasSynced && daySheets.length > 1 && (
+                  <button
+                    type="button"
+                    className="excel-tab-mini-btn danger"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteDayTab(day.dateLabel);
+                    }}
+                    title={`Xóa bảng ngày ${day.dateLabel}`}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div style={{ position: 'relative', flexShrink: 0 }}>
+          <button
+            type="button"
+            className="excel-add-tab-btn"
+            onClick={() => setShowAddDayPicker((v) => !v)}
+            title="Tạo 1 bảng Excel riêng cho ngày mới"
+          >
+            <Plus size={14} /> Thêm bảng ngày
+          </button>
+          {showAddDayPicker && (
+            <div className="excel-list-picker-popover" style={{ width: '240px', right: 0, left: 'auto' }}>
+              <div className="excel-popover-title">Tạo bảng tính cho ngày</div>
+              <input
+                type="date"
+                className="excel-paste-worker-input"
+                style={{ width: '100%', colorScheme: 'dark' }}
+                value={newDayIso}
+                onChange={(e) => setNewDayIso(e.target.value)}
+              />
+              <button
+                type="button"
+                className="excel-btn excel-btn-green"
+                style={{ justifyContent: 'center', marginTop: '4px' }}
+                onClick={() => handleCreateDayTab(newDayIso)}
+              >
+                <Plus size={14} /> Tạo bảng ngày {isoToDdmmyyyy(newDayIso)}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="excel-btn"
+          style={{ padding: '5px 8px', flexShrink: 0 }}
+          onClick={() => setDateSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+          title="Đổi thứ tự sắp xếp bảng ngày"
+        >
+          <ArrowUpDown size={13} />
+          <span className="hide-on-mobile">{dateSortOrder === 'desc' ? 'Mới → Cũ' : 'Cũ → Mới'}</span>
+        </button>
+      </div>
+
+      {/* KPI Summary Cards for the Active Sheet Tab */}
       <div className="excel-kpi-strip">
         <div className="excel-kpi-card">
-          <div className="excel-kpi-label">Tổng số Task</div>
+          <div className="excel-kpi-label">{isSummaryTab ? 'Tổng Task (Tất cả ngày)' : `Task ngày ${activeTab}`}</div>
           <div className="excel-kpi-value">{formatNumber(totals.tasks)}</div>
           <div className="excel-kpi-sub">
-            {dateFilter === 'ALL' ? `${groupedByDate.length} ngày` : `Ngày ${dateFilter}`}
-            {' • '}
-            {workerFilter === 'ALL' ? 'Tất cả' : workerFilter === 'UNASSIGNED' ? 'Chưa gán' : workerFilter}
+            {isSummaryTab ? `${filteredDaySummaries.length} bảng ngày` : formatDateHeading(activeTab)}
+            {workerFilter !== 'ALL' ? ` • ${workerFilter === 'UNASSIGNED' ? 'Chưa gán' : workerFilter}` : ''}
           </div>
         </div>
         <div className="excel-kpi-card">
@@ -1200,7 +1347,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
           </div>
         </div>
         <div className="excel-kpi-card excel-kpi-highlight">
-          <div className="excel-kpi-label">Lương thực nhận (Sau trừ {config.deductionPercent}%)</div>
+          <div className="excel-kpi-label">Thực nhận (Sau trừ {config.deductionPercent}%)</div>
           <div className="excel-kpi-value" style={{ color: '#34d399' }}>
             {formatVnd(totals.net)}
           </div>
@@ -1212,49 +1359,18 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         </div>
       </div>
 
-      {/* Date Breakdown & Filter Bar */}
-      {dateSummaries.length > 0 && (
-        <div className="excel-worker-bar excel-date-bar">
-          <div className="excel-worker-bar-label">
-            <Calendar size={14} color="#38bdf8" /> Theo ngày:
-          </div>
-          <button
-            type="button"
-            className={`excel-worker-chip ${dateFilter === 'ALL' ? 'active' : ''}`}
-            onClick={() => setDateFilter('ALL')}
-          >
-            Tất cả ({dateSummaries.length} ngày)
-          </button>
-          {dateSummaries.map((d) => (
-            <button
-              key={d.dateLabel}
-              type="button"
-              className={`excel-worker-chip excel-date-chip ${dateFilter === d.dateLabel ? 'active' : ''}`}
-              onClick={() => setDateFilter(dateFilter === d.dateLabel ? 'ALL' : d.dateLabel)}
-              title={`${formatDateHeading(d.dateLabel)} | Gộp: ${formatVnd(d.gross)} | Trừ ${config.deductionPercent}%: -${formatVnd(d.deduction)} | Thực nhận: ${formatVnd(d.net)}`}
-            >
-              <strong>{d.dateLabel}</strong>
-              <span className="excel-worker-chip-meta">
-                {d.tasks} task • {d.images} ảnh
-              </span>
-              <span className="excel-worker-chip-net">{formatVnd(d.net)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Worker Breakdown Bar */}
+      {/* Worker Breakdown Bar for Active Sheet */}
       {workerSummaries.length > 0 && (
         <div className="excel-worker-bar">
           <div className="excel-worker-bar-label">
-            <Users size={14} /> Theo người:
+            <Users size={14} /> {isSummaryTab ? 'Theo người (Tất cả):' : `Theo người (${activeTab}):`}
           </div>
           <button
             type="button"
             className={`excel-worker-chip ${workerFilter === 'ALL' ? 'active' : ''}`}
             onClick={() => setWorkerFilter('ALL')}
           >
-            Tất cả ({workerSummaries.reduce((acc, w) => acc + w.tasks, 0)})
+            Tất cả ({tabBaseRows.length})
           </button>
           {workerSummaries.map((w) => (
             <button
@@ -1315,6 +1431,27 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         </div>
 
         <div className="excel-controls-group">
+          {isSummaryTab && (
+            <div style={{ display: 'inline-flex', borderRadius: '7px', overflow: 'hidden', border: '1px solid var(--border-color)' }}>
+              <button
+                type="button"
+                className={`excel-btn ${summaryMode === 'byDay' ? 'excel-btn-accent' : ''}`}
+                style={{ border: 'none', borderRadius: 0 }}
+                onClick={() => setSummaryMode('byDay')}
+              >
+                Tóm tắt từng ngày
+              </button>
+              <button
+                type="button"
+                className={`excel-btn ${summaryMode === 'allRows' ? 'excel-btn-accent' : ''}`}
+                style={{ border: 'none', borderLeft: '1px solid var(--border-color)', borderRadius: 0 }}
+                onClick={() => setSummaryMode('allRows')}
+              >
+                Tất cả dòng
+              </button>
+            </div>
+          )}
+
           <div style={{ position: 'relative' }}>
             <button
               type="button"
@@ -1327,7 +1464,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
 
             {showListPicker && (
               <div className="excel-list-picker-popover">
-                <div className="excel-popover-title">Chọn các khung Board cần tính lương</div>
+                <div className="excel-popover-title">Chọn các khung Board tự động tính lương</div>
                 {lists.map((list) => {
                   const checked = config.includedListIds.includes(list.id);
                   const numericCount = (list.tasks || []).filter((t) => isNumericTask(t.content)).length;
@@ -1358,73 +1495,15 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                   <input
                     type="checkbox"
                     checked={config.autoSyncBoard}
-                    onChange={(e) => handleUpdateConfig({ autoSyncBoard: e.target.checked }, false)}
+                    onChange={(e) => handleUpdateConfig({ autoSyncBoard: e.target.checked }, true)}
                   />
-                  <span>Tự đồng bộ khi kéo thẻ trên Board</span>
+                  <span>Tự cập nhật khi kéo/sửa thẻ trên Board</span>
                 </label>
               </div>
             )}
           </div>
 
-          <button
-            type="button"
-            className={`excel-btn ${groupByDate ? 'excel-btn-accent' : ''}`}
-            onClick={() => setGroupByDate((v) => !v)}
-            title="Chia bảng thành từng nhóm ngày kèm dòng tổng từng ngày"
-          >
-            <Calendar size={14} />
-            <span>Chia theo ngày</span>
-          </button>
-
-          <button
-            type="button"
-            className="excel-btn"
-            onClick={() => setDateSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
-            title="Đổi thứ tự sắp xếp ngày mới nhất / cũ nhất"
-          >
-            <ArrowUpDown size={14} />
-            <span className="hide-on-mobile">{dateSortOrder === 'desc' ? 'Mới nhất' : 'Cũ nhất'}</span>
-          </button>
-
-          <div style={{ position: 'relative' }}>
-            <button
-              type="button"
-              className="excel-btn"
-              onClick={() => setShowAddDayPicker((v) => !v)}
-              title="Tạo dòng mới cho một ngày cụ thể"
-            >
-              <Calendar size={14} />
-              <span>+ Thêm ngày</span>
-            </button>
-            {showAddDayPicker && (
-              <div className="excel-list-picker-popover" style={{ width: '240px', right: 0, left: 'auto' }}>
-                <div className="excel-popover-title">Chọn ngày muốn thêm</div>
-                <input
-                  type="date"
-                  className="excel-paste-worker-input"
-                  style={{ width: '100%', colorScheme: 'dark' }}
-                  value={newDayIso}
-                  onChange={(e) => setNewDayIso(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="excel-btn excel-btn-green"
-                  style={{ justifyContent: 'center', marginTop: '4px' }}
-                  onClick={() => {
-                    const label = isoToDdmmyyyy(newDayIso);
-                    handleAddEmptyRow(label);
-                    setDateFilter('ALL');
-                    setShowAddDayPicker(false);
-                    toast.success(`Đã thêm dòng mới vào ngày ${label}`);
-                  }}
-                >
-                  <Plus size={14} /> Thêm vào ngày {isoToDdmmyyyy(newDayIso)}
-                </button>
-              </div>
-            )}
-          </div>
-
-          <button type="button" className="excel-btn" onClick={handleManualSyncBoard} title="Kéo các task mới từ khung đã chọn vào bảng">
+          <button type="button" className="excel-btn" onClick={handleManualSyncBoard} title="Đồng bộ lại toàn bộ task từ Board">
             <RefreshCw size={14} />
             <span>Đồng bộ Board</span>
           </button>
@@ -1441,7 +1520,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
 
           <button type="button" className="excel-btn excel-btn-primary" onClick={() => handleAddEmptyRow()}>
             <Plus size={14} />
-            <span>Thêm dòng</span>
+            <span>{isSummaryTab ? 'Thêm dòng hôm nay' : `Thêm dòng (${activeTab})`}</span>
           </button>
 
           <div className="excel-search-box">
@@ -1469,7 +1548,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
               onChange={(e) => setPasteWorker(e.target.value)}
             />
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
-              <span>Ngày:</span>
+              <span>Vào bảng ngày:</span>
               <input
                 type="date"
                 className="excel-paste-worker-input"
@@ -1488,7 +1567,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
           />
           <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
             <button type="button" className="excel-btn excel-btn-green" onClick={handleBulkPaste}>
-              <Plus size={14} /> Thêm tất cả vào bảng ({config.defaultImagesPerTask} ảnh/task)
+              <Plus size={14} /> Thêm vào ngày {isoToDdmmyyyy(pasteDateIso)} ({config.defaultImagesPerTask} ảnh/task)
             </button>
             <button type="button" className="excel-btn" onClick={() => setShowPasteBox(false)}>
               Hủy
@@ -1497,368 +1576,339 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         </div>
       )}
 
-      {/* Excel-Style Spreadsheet Table */}
+      {/* Main Excel Grid Area */}
       <div className="excel-grid-scroll">
-        <table className="excel-table">
-          <thead>
-            <tr className="excel-col-letters">
-              <th className="excel-row-num-head">#</th>
-              <th>A</th>
-              <th>B</th>
-              <th>C</th>
-              <th>D</th>
-              <th>E</th>
-              <th>F</th>
-              <th>G = E×F</th>
-              <th>H = -{config.deductionPercent}%</th>
-              <th>I = G-H</th>
-              <th>J</th>
-              <th>K</th>
-              <th></th>
-            </tr>
-            <tr className="excel-col-titles">
-              <th className="excel-row-num-head">STT</th>
-              <th style={{ minWidth: '110px' }}>Mã Task</th>
-              <th style={{ minWidth: '105px' }}>Người làm</th>
-              <th style={{ minWidth: '125px' }}>Nguồn (Khung)</th>
-              <th style={{ minWidth: '100px' }}>Ngày</th>
-              <th style={{ minWidth: '82px' }}>Số ảnh</th>
-              <th style={{ minWidth: '95px' }}>Đơn giá (đ)</th>
-              <th style={{ minWidth: '115px' }}>Thành tiền</th>
-              <th style={{ minWidth: '105px' }}>Trừ {config.deductionPercent}%</th>
-              <th style={{ minWidth: '120px' }}>Thực nhận</th>
-              <th style={{ minWidth: '70px' }}>Đã trả</th>
-              <th style={{ minWidth: '150px' }}>Ghi chú</th>
-              <th style={{ width: '38px' }}></th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredRows.length === 0 ? (
-              <tr>
-                <td colSpan={13} className="excel-empty-cell">
-                  Chưa có dòng dữ liệu nào. Bấm <strong>"Đồng bộ Board"</strong> để tự lấy các task từ khung đã xong, hoặc bấm{' '}
-                  <strong>"Thêm dòng" / "Dán nhanh"</strong>.
-                </td>
+        {isSummaryTab && summaryMode === 'byDay' ? (
+          <table className="excel-table">
+            <thead>
+              <tr className="excel-col-letters">
+                <th className="excel-row-num-head">#</th>
+                <th>A</th>
+                <th>B</th>
+                <th>C</th>
+                <th>D</th>
+                <th>E</th>
+                <th>F = E×Giá</th>
+                <th>G = -{config.deductionPercent}%</th>
+                <th>H = F-G</th>
+                <th>I</th>
+                <th></th>
               </tr>
-            ) : (() => {
-              let globalRowIndex = 0;
-
-              const renderDataRow = (row: SheetRow, displayStt: number) => {
-                const navRowIndex = globalRowIndex++;
-                const imgs = Math.max(0, Number(row.images) || 0);
-                const unitPrice = row.pricePerImage ?? config.pricePerImage;
-                const gross = imgs * unitPrice;
-                const deduction = Math.round(gross * (config.deductionPercent / 100));
-                const net = gross - deduction;
-
-                return (
-                  <tr key={row.id} className={row.paid ? 'excel-row-paid' : ''}>
-                    <td className="excel-row-num">{displayStt}</td>
-                    <td className="excel-cell">
-                      <input
-                        data-sheet-cell={`${navRowIndex}-0`}
-                        className="excel-input excel-input-bold"
-                        value={row.taskCode}
-                        placeholder="Mã task..."
-                        onChange={(e) => handleUpdateCell(row.id, { taskCode: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 0)}
-                      />
-                    </td>
-                    <td className="excel-cell">
-                      <input
-                        data-sheet-cell={`${navRowIndex}-1`}
-                        className="excel-input"
-                        value={row.worker}
-                        placeholder="Người làm..."
-                        onChange={(e) => handleUpdateCell(row.id, { worker: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 1)}
-                      />
-                    </td>
-                    <td className="excel-cell excel-cell-readonly">
-                      <span className={`excel-source-tag ${row.sourceTaskId ? 'synced' : 'manual'}`}>
-                        {row.sourceListTitle || 'Nhập tay'}
-                      </span>
-                    </td>
-                    <td className="excel-cell">
-                      <input
-                        data-sheet-cell={`${navRowIndex}-2`}
-                        className="excel-input excel-input-center"
-                        value={row.date}
-                        placeholder="dd/MM/yyyy"
-                        onChange={(e) => handleUpdateCell(row.id, { date: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 2)}
-                      />
-                    </td>
-                    <td className="excel-cell">
-                      <input
-                        data-sheet-cell={`${navRowIndex}-3`}
-                        type="number"
-                        min={0}
-                        className="excel-input excel-input-num"
-                        value={row.images}
-                        onChange={(e) =>
-                          handleUpdateCell(row.id, { images: Math.max(0, Number(e.target.value) || 0) })
-                        }
-                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 3)}
-                      />
-                    </td>
-                    <td className="excel-cell">
-                      <input
-                        data-sheet-cell={`${navRowIndex}-4`}
-                        type="number"
-                        min={0}
-                        step={100}
-                        className="excel-input excel-input-num"
-                        value={row.pricePerImage ?? ''}
-                        placeholder={String(config.pricePerImage)}
-                        onChange={(e) => {
-                          const v = e.target.value.trim();
-                          handleUpdateCell(row.id, {
-                            pricePerImage: v === '' ? null : Math.max(0, Number(v) || 0),
-                          });
-                        }}
-                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 4)}
-                      />
-                    </td>
-                    <td className="excel-cell excel-cell-formula">{formatVnd(gross)}</td>
-                    <td className="excel-cell excel-cell-deduct">-{formatVnd(deduction)}</td>
-                    <td className="excel-cell excel-cell-net">{formatVnd(net)}</td>
-                    <td className="excel-cell excel-cell-check">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(row.paid)}
-                        onChange={(e) => handleUpdateCell(row.id, { paid: e.target.checked })}
-                        title="Đánh dấu đã thanh toán"
-                      />
-                    </td>
-                    <td className="excel-cell">
-                      <input
-                        data-sheet-cell={`${navRowIndex}-5`}
-                        className="excel-input"
-                        value={row.note}
-                        placeholder="Ghi chú..."
-                        onChange={(e) => handleUpdateCell(row.id, { note: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 5)}
-                      />
-                    </td>
-                    <td className="excel-cell excel-cell-action">
-                      <button
-                        type="button"
-                        className="excel-del-row-btn"
-                        onClick={() => handleDeleteRow(row.id)}
-                        title="Xóa dòng này"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              };
-
-              if (!groupByDate) {
-                return filteredRows.map((row, idx) => renderDataRow(row, idx + 1));
-              }
-
-              return groupedByDate.map((group) => {
-                const isCollapsed = Boolean(collapsedDates[group.dateLabel]);
-                const groupRowIds = group.rows.map((r) => r.id);
-
-                return (
-                  <React.Fragment key={group.dateLabel}>
-                    <tr className="excel-date-group-row">
-                      <td colSpan={13}>
-                        <div className="excel-date-group-inner">
-                          <div className="excel-date-group-left">
-                            <button
-                              type="button"
-                              className="excel-date-collapse-btn"
-                              onClick={() =>
-                                setCollapsedDates((prev) => ({
-                                  ...prev,
-                                  [group.dateLabel]: !prev[group.dateLabel],
-                                }))
-                              }
-                            >
-                              {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                              <Calendar size={14} color="#38bdf8" />
-                              <span className="excel-date-heading">{formatDateHeading(group.dateLabel)}</span>
-                            </button>
-
-                            <div className="excel-date-workers">
-                              {group.workerBreakdown.map((wb) => (
-                                <span key={wb.worker} className="excel-date-worker-pill">
-                                  <strong>{wb.worker}</strong>: {wb.tasks} task ({formatVnd(wb.net)})
-                                </span>
-                              ))}
-                            </div>
-
-                            <button
-                              type="button"
-                              className="excel-date-add-btn"
-                              onClick={() =>
-                                handleAddEmptyRow(
-                                  group.dateLabel === 'Chưa ghi ngày'
-                                    ? format(new Date(), 'dd/MM/yyyy')
-                                    : group.dateLabel
-                                )
-                              }
-                              title={`Thêm dòng mới vào ngày ${group.dateLabel}`}
-                            >
-                              <Plus size={12} /> Thêm dòng
-                            </button>
-                          </div>
-
-                          <div className="excel-date-group-right">
-                            <span>{group.tasks} task</span>
-                            <span>•</span>
-                            <span style={{ color: '#7dd3fc' }}>{formatNumber(group.images)} ảnh</span>
-                            <span>•</span>
-                            <span>Gộp: {formatVnd(group.gross)}</span>
-                            <span>•</span>
-                            <span className="excel-date-group-net">Thực nhận: {formatVnd(group.net)}</span>
-                          </div>
+              <tr className="excel-col-titles">
+                <th className="excel-row-num-head">STT</th>
+                <th style={{ minWidth: '150px' }}>Bảng ngày</th>
+                <th style={{ minWidth: '220px' }}>Chi tiết theo người</th>
+                <th style={{ minWidth: '90px', textAlign: 'right' }}>Số Task</th>
+                <th style={{ minWidth: '95px', textAlign: 'right' }}>Số Ảnh</th>
+                <th style={{ minWidth: '125px', textAlign: 'right' }}>Thành tiền</th>
+                <th style={{ minWidth: '115px', textAlign: 'right' }}>Trừ {config.deductionPercent}%</th>
+                <th style={{ minWidth: '130px', textAlign: 'right' }}>Thực nhận</th>
+                <th style={{ minWidth: '80px', textAlign: 'center' }}>Trả hết</th>
+                <th style={{ minWidth: '110px', textAlign: 'center' }}>Mở bảng</th>
+                <th style={{ width: '36px' }}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredDaySummaries.length === 0 ? (
+                <tr>
+                  <td colSpan={11} className="excel-empty-cell">
+                    Chưa có bảng ngày nào. Kéo thẻ vào khung đã xong trên Board hoặc bấm <strong>"+ Thêm bảng ngày"</strong>.
+                  </td>
+                </tr>
+              ) : (
+                filteredDaySummaries.map((day, idx) => {
+                  const dayRowIds = day.rows.map((r) => r.id);
+                  const hasSynced = day.rows.some((r) => Boolean(r.sourceTaskId));
+                  return (
+                    <tr
+                      key={day.dateLabel}
+                      className={`excel-summary-day-row ${day.allPaid ? 'excel-row-paid' : ''}`}
+                      onClick={() => setActiveTab(day.dateLabel)}
+                    >
+                      <td className="excel-row-num">{idx + 1}</td>
+                      <td className="excel-cell excel-cell-readonly" style={{ fontWeight: 700, color: '#e0f2fe' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                          <Calendar size={14} color="#38bdf8" />
+                          <span>{formatDateHeading(day.dateLabel)}</span>
                         </div>
                       </td>
-                    </tr>
-
-                    {!isCollapsed && group.rows.map((row, idx) => renderDataRow(row, idx + 1))}
-
-                    {!isCollapsed && (
-                      <tr className="excel-date-subtotal-row">
-                        <td className="excel-row-num">∑</td>
-                        <td colSpan={4} style={{ padding: '7px 10px', fontWeight: 700, fontSize: '12px' }}>
-                          Cộng ngày {group.dateLabel} ({group.tasks} task)
-                        </td>
-                        <td className="excel-subtotal-num">{formatNumber(group.images)} ảnh</td>
-                        <td className="excel-subtotal-num" style={{ color: 'var(--text-muted)' }}>—</td>
-                        <td className="excel-subtotal-num">{formatVnd(group.gross)}</td>
-                        <td className="excel-subtotal-num" style={{ color: '#fca5a5' }}>-{formatVnd(group.deduction)}</td>
-                        <td className="excel-subtotal-num excel-subtotal-net">{formatVnd(group.net)}</td>
-                        <td className="excel-cell excel-cell-check">
-                          <input
-                            type="checkbox"
-                            checked={group.allPaid}
-                            onChange={(e) => handleToggleDayPaid(groupRowIds, e.target.checked)}
-                            title={`Đánh dấu tất cả task ngày ${group.dateLabel} đã thanh toán`}
-                          />
-                        </td>
-                        <td colSpan={2} style={{ padding: '6px 10px', fontSize: '11px', color: 'var(--text-muted)' }}>
-                          {group.allPaid ? 'Đã trả hết ngày này' : 'Tick để trả cả ngày'}
-                        </td>
-                      </tr>
-                    )}
-                  </React.Fragment>
-                );
-              });
-            })()}
-          </tbody>
-          <tfoot>
-            <tr className="excel-total-row">
-              <td className="excel-row-num">∑</td>
-              <td colSpan={4} style={{ padding: '10px 12px', fontWeight: 700 }}>
-                TỔNG CỘNG ({totals.tasks} task)
-              </td>
-              <td className="excel-total-num">{formatNumber(totals.images)} ảnh</td>
-              <td className="excel-total-num" style={{ color: 'var(--text-muted)' }}>
-                {formatVnd(config.pricePerImage)}
-              </td>
-              <td className="excel-total-num">{formatVnd(totals.gross)}</td>
-              <td className="excel-total-num" style={{ color: '#f87171' }}>
-                -{formatVnd(totals.deduction)}
-              </td>
-              <td className="excel-total-num excel-total-net">{formatVnd(totals.net)}</td>
-              <td colSpan={3} style={{ padding: '8px 12px', fontSize: '12px', color: 'var(--text-muted)' }}>
-                {totals.paidNet > 0 ? `Còn chưa trả: ${formatVnd(totals.unpaidNet)}` : ''}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-
-      {/* Excel Bottom Sheet Tabs */}
-      <div className="excel-tabs-bar">
-        <div className="excel-tabs-list">
-          {sheets.map((sheet) => {
-            const isActive = sheet.id === activeSheet?.id;
-            const isRenaming = renamingSheetId === sheet.id;
-            return (
-              <div
-                key={sheet.id}
-                className={`excel-sheet-tab ${isActive ? 'active' : ''}`}
-                onClick={() => setActiveSheetId(sheet.id)}
-                onDoubleClick={() => {
-                  setRenamingSheetId(sheet.id);
-                  setRenameValue(sheet.name);
-                }}
-              >
-                {isRenaming ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }} onClick={(e) => e.stopPropagation()}>
-                    <input
-                      autoFocus
-                      className="excel-tab-rename-input"
-                      value={renameValue}
-                      onChange={(e) => setRenameValue(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleFinishRenameSheet();
-                        if (e.key === 'Escape') setRenamingSheetId(null);
-                      }}
-                      onBlur={handleFinishRenameSheet}
-                    />
-                    <button type="button" className="excel-tab-mini-btn" onClick={handleFinishRenameSheet}>
-                      <Check size={12} />
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <FileSpreadsheet size={13} color={isActive ? '#10b981' : 'currentColor'} />
-                    <span>{sheet.name}</span>
-                    {isActive && (
-                      <>
+                      <td className="excel-cell excel-cell-readonly">
+                        <div className="excel-date-workers">
+                          {day.workerBreakdown.length > 0 ? (
+                            day.workerBreakdown.map((wb) => (
+                              <span key={wb.worker} className="excel-date-worker-pill">
+                                <strong>{wb.worker}</strong>: {wb.tasks} task ({formatVnd(wb.net)})
+                              </span>
+                            ))
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>Chưa có task</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="excel-cell excel-cell-formula">{formatNumber(day.tasks)}</td>
+                      <td className="excel-cell excel-cell-formula" style={{ color: '#7dd3fc' }}>
+                        {formatNumber(day.images)} ảnh
+                      </td>
+                      <td className="excel-cell excel-cell-formula">{formatVnd(day.gross)}</td>
+                      <td className="excel-cell excel-cell-deduct">-{formatVnd(day.deduction)}</td>
+                      <td className="excel-cell excel-cell-net">{formatVnd(day.net)}</td>
+                      <td className="excel-cell excel-cell-check" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={day.allPaid}
+                          disabled={dayRowIds.length === 0}
+                          onChange={(e) => handleToggleDayPaid(dayRowIds, e.target.checked)}
+                          title={`Đánh dấu cả ngày ${day.dateLabel} đã thanh toán`}
+                        />
+                      </td>
+                      <td className="excel-cell excel-cell-action" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
-                          className="excel-tab-mini-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRenamingSheetId(sheet.id);
-                            setRenameValue(sheet.name);
-                          }}
-                          title="Đổi tên bảng"
+                          className="excel-date-add-btn"
+                          onClick={() => setActiveTab(day.dateLabel)}
                         >
-                          <Pencil size={11} />
+                          Mở bảng <ArrowRight size={12} />
                         </button>
-                        {sheets.length > 1 && (
+                      </td>
+                      <td className="excel-cell excel-cell-action" onClick={(e) => e.stopPropagation()}>
+                        {!hasSynced && daySheets.length > 1 && (
                           <button
                             type="button"
-                            className="excel-tab-mini-btn danger"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteSheet(sheet.id);
-                            }}
-                            title="Xóa bảng này"
+                            className="excel-del-row-btn"
+                            onClick={() => handleDeleteDayTab(day.dateLabel)}
+                            title={`Xóa bảng ngày ${day.dateLabel}`}
                           >
-                            <X size={12} />
+                            <Trash2 size={14} />
                           </button>
                         )}
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-            );
-          })}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="excel-total-row">
+                <td className="excel-row-num">∑</td>
+                <td colSpan={2} style={{ padding: '10px 12px', fontWeight: 700 }}>
+                  TỔNG CỘNG ({filteredDaySummaries.length} bảng ngày)
+                </td>
+                <td className="excel-total-num">{formatNumber(totals.tasks)} task</td>
+                <td className="excel-total-num" style={{ color: '#7dd3fc' }}>{formatNumber(totals.images)} ảnh</td>
+                <td className="excel-total-num">{formatVnd(totals.gross)}</td>
+                <td className="excel-total-num" style={{ color: '#f87171' }}>-{formatVnd(totals.deduction)}</td>
+                <td className="excel-total-num excel-total-net">{formatVnd(totals.net)}</td>
+                <td colSpan={3} style={{ padding: '8px 12px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                  {totals.paidNet > 0 ? `Còn chưa trả: ${formatVnd(totals.unpaidNet)}` : 'Bấm vào từng ngày để mở bảng chi tiết'}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        ) : (
+          <table className="excel-table">
+            <thead>
+              <tr className="excel-col-letters">
+                <th className="excel-row-num-head">#</th>
+                <th>A</th>
+                <th>B</th>
+                <th>C</th>
+                <th>D</th>
+                <th>E</th>
+                <th>F</th>
+                <th>G = E×F</th>
+                <th>H = -{config.deductionPercent}%</th>
+                <th>I = G-H</th>
+                <th>J</th>
+                <th>K</th>
+                <th></th>
+              </tr>
+              <tr className="excel-col-titles">
+                <th className="excel-row-num-head">STT</th>
+                <th style={{ minWidth: '110px' }}>Mã Task</th>
+                <th style={{ minWidth: '105px' }}>Người làm</th>
+                <th style={{ minWidth: '125px' }}>Nguồn (Khung)</th>
+                <th style={{ minWidth: '105px' }}>Ngày</th>
+                <th style={{ minWidth: '82px' }}>Số ảnh</th>
+                <th style={{ minWidth: '95px' }}>Đơn giá (đ)</th>
+                <th style={{ minWidth: '115px' }}>Thành tiền</th>
+                <th style={{ minWidth: '105px' }}>Trừ {config.deductionPercent}%</th>
+                <th style={{ minWidth: '120px' }}>Thực nhận</th>
+                <th style={{ minWidth: '70px' }}>Đã trả</th>
+                <th style={{ minWidth: '150px' }}>Ghi chú</th>
+                <th style={{ width: '38px' }}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRows.length === 0 ? (
+                <tr>
+                  <td colSpan={13} className="excel-empty-cell">
+                    Bảng ngày <strong>{activeTab}</strong> chưa có task nào. Kéo thẻ vào khung đã xong trên Board để tự động cập nhật, hoặc bấm{' '}
+                    <strong>"Thêm dòng" / "Dán nhanh"</strong>.
+                  </td>
+                </tr>
+              ) : (
+                filteredRows.map((row, rowIndex) => {
+                  const imgs = Math.max(0, Number(row.images) || 0);
+                  const unitPrice = row.pricePerImage ?? config.pricePerImage;
+                  const gross = imgs * unitPrice;
+                  const deduction = Math.round(gross * (config.deductionPercent / 100));
+                  const net = gross - deduction;
 
-          <button
-            type="button"
-            className="excel-add-tab-btn"
-            onClick={handleCreateNewSheet}
-            title="Tạo thêm 1 bảng tính mới (Sheet mới)"
-          >
-            <Plus size={14} /> Thêm bảng
-          </button>
+                  return (
+                    <tr key={row.id} className={row.paid ? 'excel-row-paid' : ''}>
+                      <td className="excel-row-num">{rowIndex + 1}</td>
+                      <td className="excel-cell">
+                        <input
+                          data-sheet-cell={`${rowIndex}-0`}
+                          className="excel-input excel-input-bold"
+                          value={row.taskCode}
+                          placeholder="Mã task..."
+                          onChange={(e) => handleUpdateCell(row.id, { taskCode: e.target.value })}
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 0)}
+                        />
+                      </td>
+                      <td className="excel-cell">
+                        <input
+                          data-sheet-cell={`${rowIndex}-1`}
+                          className="excel-input"
+                          value={row.worker}
+                          placeholder="Người làm..."
+                          onChange={(e) => handleUpdateCell(row.id, { worker: e.target.value })}
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 1)}
+                        />
+                      </td>
+                      <td className="excel-cell excel-cell-readonly">
+                        <span className={`excel-source-tag ${row.sourceTaskId ? 'synced' : 'manual'}`}>
+                          {row.sourceListTitle || 'Nhập tay'}
+                        </span>
+                      </td>
+                      <td className="excel-cell">
+                        <input
+                          data-sheet-cell={`${rowIndex}-2`}
+                          className="excel-input excel-input-center"
+                          value={row.date}
+                          placeholder="dd/MM/yyyy"
+                          onChange={(e) => handleUpdateCell(row.id, { date: e.target.value })}
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 2)}
+                        />
+                      </td>
+                      <td className="excel-cell">
+                        <input
+                          data-sheet-cell={`${rowIndex}-3`}
+                          type="number"
+                          min={0}
+                          className="excel-input excel-input-num"
+                          value={row.images}
+                          onChange={(e) =>
+                            handleUpdateCell(row.id, { images: Math.max(0, Number(e.target.value) || 0) })
+                          }
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 3)}
+                        />
+                      </td>
+                      <td className="excel-cell">
+                        <input
+                          data-sheet-cell={`${rowIndex}-4`}
+                          type="number"
+                          min={0}
+                          step={100}
+                          className="excel-input excel-input-num"
+                          value={row.pricePerImage ?? ''}
+                          placeholder={String(config.pricePerImage)}
+                          onChange={(e) => {
+                            const v = e.target.value.trim();
+                            handleUpdateCell(row.id, {
+                              pricePerImage: v === '' ? null : Math.max(0, Number(v) || 0),
+                            });
+                          }}
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 4)}
+                        />
+                      </td>
+                      <td className="excel-cell excel-cell-formula">{formatVnd(gross)}</td>
+                      <td className="excel-cell excel-cell-deduct">-{formatVnd(deduction)}</td>
+                      <td className="excel-cell excel-cell-net">{formatVnd(net)}</td>
+                      <td className="excel-cell excel-cell-check">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(row.paid)}
+                          onChange={(e) => handleUpdateCell(row.id, { paid: e.target.checked })}
+                          title="Đánh dấu đã thanh toán"
+                        />
+                      </td>
+                      <td className="excel-cell">
+                        <input
+                          data-sheet-cell={`${rowIndex}-5`}
+                          className="excel-input"
+                          value={row.note}
+                          placeholder="Ghi chú..."
+                          onChange={(e) => handleUpdateCell(row.id, { note: e.target.value })}
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 5)}
+                        />
+                      </td>
+                      <td className="excel-cell excel-cell-action">
+                        <button
+                          type="button"
+                          className="excel-del-row-btn"
+                          onClick={() => handleDeleteRow(row.id)}
+                          title="Xóa dòng này"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="excel-total-row">
+                <td className="excel-row-num">∑</td>
+                <td colSpan={4} style={{ padding: '10px 12px', fontWeight: 700 }}>
+                  {isSummaryTab
+                    ? `TỔNG CỘNG (${totals.tasks} task)`
+                    : `TỔNG NGÀY ${activeTab} (${totals.tasks} task)`}
+                </td>
+                <td className="excel-total-num">{formatNumber(totals.images)} ảnh</td>
+                <td className="excel-total-num" style={{ color: 'var(--text-muted)' }}>
+                  {formatVnd(config.pricePerImage)}
+                </td>
+                <td className="excel-total-num">{formatVnd(totals.gross)}</td>
+                <td className="excel-total-num" style={{ color: '#f87171' }}>
+                  -{formatVnd(totals.deduction)}
+                </td>
+                <td className="excel-total-num excel-total-net">{formatVnd(totals.net)}</td>
+                <td className="excel-cell excel-cell-check">
+                  {filteredRows.length > 0 && (
+                    <input
+                      type="checkbox"
+                      checked={filteredRows.every((r) => Boolean(r.paid))}
+                      onChange={(e) =>
+                        handleToggleDayPaid(
+                          filteredRows.map((r) => r.id),
+                          e.target.checked
+                        )
+                      }
+                      title="Đánh dấu tất cả dòng đang xem đã thanh toán"
+                    />
+                  )}
+                </td>
+                <td colSpan={2} style={{ padding: '8px 12px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                  {totals.paidNet > 0 ? `Còn chưa trả: ${formatVnd(totals.unpaidNet)}` : 'Tick để trả hết bảng này'}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        )}
+      </div>
+
+      {/* Bottom Status Footer */}
+      <div className="excel-tabs-bar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12px', color: 'var(--text-muted)' }}>
+          <span>
+            Mỗi ngày là 1 bảng riêng • Mọi thay đổi trên Board tự động cập nhật vào đúng bảng ngày &amp; bảng Tổng hợp
+          </span>
         </div>
-
         <div className="excel-tabs-hint hide-on-mobile">
-          Nhấn đúp tên bảng để đổi tên • Enter / ↑↓ để chuyển ô như Excel
+          Enter / ↑↓ để chuyển ô như Excel
         </div>
       </div>
     </div>

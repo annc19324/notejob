@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
-import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Users, Pencil, Bell, Shield, History, GripVertical, FileSpreadsheet, ExternalLink } from 'lucide-react';
+import { LogOut, Plus, Trash2, UserCircle, Settings, Camera, LayoutGrid, ChevronDown, Check, UserPlus, Users, Pencil, Bell, Shield, History, GripVertical, FileSpreadsheet, ExternalLink, Eye, EyeOff, Link2, Lock } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import toast from 'react-hot-toast';
@@ -33,6 +33,9 @@ export default function Board() {
     subscribeBoardUpdate,
     subscribeProjectsUpdate,
     subscribeProfileUpdate,
+    emitHiddenListsSync,
+    requestHiddenListsSync,
+    subscribeHiddenListsSync,
   } = useCollaboration();
 
   const [data, setData] = useState<any>(() => {
@@ -52,6 +55,162 @@ export default function Board() {
   // Dropdown states
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
+  const [isHiddenMenuOpen, setIsHiddenMenuOpen] = useState(false);
+
+  // Per-project hidden lists (local by default; optional realtime sync via header toggle)
+  const activeProjectKey = data.currentProject?.id || routeProjectId || 'default';
+  const [hiddenListIds, setHiddenListIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(`hiddenLists_${routeProjectId || 'default'}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [syncHiddenLists, setSyncHiddenLists] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(`syncHiddenLists_${routeProjectId || 'default'}`) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [explicitPrivateHidden, setExplicitPrivateHidden] = useState<boolean>(false);
+  const hiddenListIdsRef = useRef<string[]>(hiddenListIds);
+  const explicitPrivateHiddenRef = useRef<boolean>(explicitPrivateHidden);
+  hiddenListIdsRef.current = hiddenListIds;
+  explicitPrivateHiddenRef.current = explicitPrivateHidden;
+
+  // Load saved hidden lists & sync preference when switching project
+  useEffect(() => {
+    try {
+      const savedHidden = localStorage.getItem(`hiddenLists_${activeProjectKey}`);
+      setHiddenListIds(savedHidden ? JSON.parse(savedHidden) : []);
+      const savedSync = localStorage.getItem(`syncHiddenLists_${activeProjectKey}`) === 'true';
+      setSyncHiddenLists(savedSync);
+      setExplicitPrivateHidden(false);
+    } catch {
+      setHiddenListIds([]);
+      setSyncHiddenLists(false);
+    }
+  }, [activeProjectKey]);
+
+  const applyLocalHiddenLists = useCallback(
+    (nextIds: string[]) => {
+      setHiddenListIds(nextIds);
+      try {
+        localStorage.setItem(`hiddenLists_${activeProjectKey}`, JSON.stringify(nextIds));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [activeProjectKey]
+  );
+
+  const handleToggleHideList = useCallback(
+    (listId: string) => {
+      const current = hiddenListIdsRef.current;
+      const nextIds = current.includes(listId)
+        ? current.filter((id) => id !== listId)
+        : [...current, listId];
+      applyLocalHiddenLists(nextIds);
+      if (syncHiddenLists && data.currentProject?.id) {
+        emitHiddenListsSync(data.currentProject.id, nextIds);
+      }
+    },
+    [applyLocalHiddenLists, syncHiddenLists, data.currentProject?.id, emitHiddenListsSync]
+  );
+
+  const handleShowAllLists = useCallback(() => {
+    applyLocalHiddenLists([]);
+    if (syncHiddenLists && data.currentProject?.id) {
+      emitHiddenListsSync(data.currentProject.id, []);
+    }
+    setIsHiddenMenuOpen(false);
+  }, [applyLocalHiddenLists, syncHiddenLists, data.currentProject?.id, emitHiddenListsSync]);
+
+  const handleToggleSyncHiddenLists = useCallback(() => {
+    const nextSync = !syncHiddenLists;
+    setSyncHiddenLists(nextSync);
+    try {
+      localStorage.setItem(`syncHiddenLists_${activeProjectKey}`, String(nextSync));
+    } catch {
+      // ignore
+    }
+
+    if (nextSync) {
+      setExplicitPrivateHidden(false);
+      if (data.currentProject?.id) {
+        if (hiddenListIdsRef.current.length > 0) {
+          emitHiddenListsSync(data.currentProject.id, hiddenListIdsRef.current);
+        } else {
+          requestHiddenListsSync(data.currentProject.id);
+        }
+      }
+      toast.success('Đã bật đồng bộ ẩn khung với tài khoản khác trên bảng này');
+    } else {
+      setExplicitPrivateHidden(true);
+      toast('Đã tắt đồng bộ ẩn khung — chỉ ẩn riêng trên màn hình của bạn', { icon: '🔒' });
+    }
+  }, [syncHiddenLists, activeProjectKey, data.currentProject?.id, emitHiddenListsSync, requestHiddenListsSync]);
+
+  // Listen for incoming hidden-list sync broadcasts
+  useEffect(() => {
+    const projectId = data.currentProject?.id || routeProjectId;
+    return subscribeHiddenListsSync((event) => {
+      if (!projectId || event.projectId !== projectId) return;
+      if (event.actorSocketId && event.actorSocketId === mySocketId) return;
+      if (explicitPrivateHiddenRef.current) return;
+
+      const prevLocal = hiddenListIdsRef.current;
+      applyLocalHiddenLists(event.hiddenListIds);
+      setSyncHiddenLists(true);
+      try {
+        localStorage.setItem(`syncHiddenLists_${activeProjectKey}`, 'true');
+      } catch {
+        // ignore
+      }
+
+      if (event.actorName) {
+        toast(
+          (t) => (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px' }}>
+              <span>
+                <strong>{event.actorName}</strong> đã đồng bộ ẩn khung ({event.hiddenListIds.length} khung ẩn)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  toast.dismiss(t.id);
+                  setSyncHiddenLists(false);
+                  setExplicitPrivateHidden(true);
+                  applyLocalHiddenLists(prevLocal);
+                  try {
+                    localStorage.setItem(`syncHiddenLists_${activeProjectKey}`, 'false');
+                  } catch {
+                    // ignore
+                  }
+                }}
+                style={{
+                  background: '#334155',
+                  color: '#f8fafc',
+                  border: 'none',
+                  borderRadius: '6px',
+                  padding: '4px 8px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Không đồng bộ
+              </button>
+            </div>
+          ),
+          { id: 'hidden-list-sync-toast', duration: 4500 }
+        );
+      }
+    });
+  }, [subscribeHiddenListsSync, data.currentProject?.id, routeProjectId, mySocketId, applyLocalHiddenLists, activeProjectKey]);
 
   // Modal states
   const [showSettings, setShowSettings] = useState(false);
@@ -258,15 +417,22 @@ export default function Board() {
     const { destination, source, draggableId, type } = result;
     if (!destination) return;
 
-    // Handle moving/reordering list frames horizontally
+    // Handle moving/reordering list frames horizontally (accounting for any hidden frames)
     if (type === 'LIST') {
       if (destination.index === source.index) return;
       const currentProject = data.currentProject;
       if (!currentProject?.lists) return;
 
-      const reorderedLists = Array.from(currentProject.lists);
-      const [movedList] = reorderedLists.splice(source.index, 1);
-      reorderedLists.splice(destination.index, 0, movedList);
+      const hiddenSet = new Set(hiddenListIdsRef.current);
+      const visibleOnly = currentProject.lists.filter((l: any) => !hiddenSet.has(l.id));
+      const [movedList] = visibleOnly.splice(source.index, 1);
+      if (!movedList) return;
+      visibleOnly.splice(destination.index, 0, movedList);
+
+      let visibleCursor = 0;
+      const reorderedLists = currentProject.lists.map((l: any) =>
+        hiddenSet.has(l.id) ? l : visibleOnly[visibleCursor++]
+      );
       const listsWithOrder = reorderedLists.map((list: any, idx: number) => ({
         ...list,
         order: idx,
@@ -535,8 +701,13 @@ export default function Board() {
     emitScrollSync(el.scrollLeft, el.scrollTop, el.scrollLeft / maxX, el.scrollTop / maxY);
   };
 
+  const allProjectLists = data.currentProject?.lists || [];
+  const hiddenListSet = new Set(hiddenListIds);
+  const visibleLists = allProjectLists.filter((l: any) => !hiddenListSet.has(l.id));
+  const hiddenLists = allProjectLists.filter((l: any) => hiddenListSet.has(l.id));
+
   return (
-    <div className="board-container" onClick={() => { setIsProfileOpen(false); setIsWorkspaceOpen(false); }}>
+    <div className="board-container" onClick={() => { setIsProfileOpen(false); setIsWorkspaceOpen(false); setIsHiddenMenuOpen(false); }}>
       <nav className="board-nav">
         <div className="nav-left">
           <div className="logo-container" style={{ cursor: 'pointer' }} onClick={() => navigate('/')}>
@@ -689,6 +860,87 @@ export default function Board() {
                 <ExternalLink size={15} />
               </button>
             </div>
+
+            <div style={{ width: '1px', height: '20px', background: 'var(--border-color)', margin: '0 4px' }}></div>
+
+            {/* Hide Frame Sync Mode Toggle + Hidden Frames Popover */}
+            <div className="hide-sync-header-group" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className={`hide-sync-toggle-btn ${syncHiddenLists ? 'synced' : 'local'}`}
+                onClick={handleToggleSyncHiddenLists}
+                title={
+                  syncHiddenLists
+                    ? 'Đang bật đồng bộ ẩn khung — khi bạn ẩn/hiện khung, tài khoản khác trên bảng này cũng thấy theo. Bấm để chuyển sang không đồng bộ.'
+                    : 'Đang tắt đồng bộ ẩn khung — ẩn khung chỉ áp dụng trên màn hình của bạn, tài khoản khác không bị ảnh hưởng. Bấm để bật đồng bộ.'
+                }
+              >
+                {syncHiddenLists ? <Link2 size={15} /> : <Lock size={14} />}
+                <span>{syncHiddenLists ? 'Đồng bộ ẩn khung' : 'Không đồng bộ ẩn khung'}</span>
+              </button>
+
+              <div className="dropdown-container">
+                <button
+                  type="button"
+                  className={`hide-list-menu-btn ${hiddenLists.length > 0 ? 'has-hidden' : ''}`}
+                  onClick={() => {
+                    setIsHiddenMenuOpen((v) => !v);
+                    setIsProfileOpen(false);
+                    setIsWorkspaceOpen(false);
+                  }}
+                  title="Quản lý ẩn / hiện các khung danh sách"
+                >
+                  {hiddenLists.length > 0 ? <EyeOff size={15} /> : <Eye size={15} />}
+                  <span>{hiddenLists.length > 0 ? `Đã ẩn (${hiddenLists.length})` : 'Ẩn khung'}</span>
+                </button>
+
+                {isHiddenMenuOpen && (
+                  <div className="dropdown-menu hide-list-popover">
+                    <div className="hide-list-popover-header">
+                      <span>Ẩn / Hiện khung ({visibleLists.length}/{allProjectLists.length})</span>
+                      <span className={`hide-mode-pill ${syncHiddenLists ? 'synced' : 'local'}`}>
+                        {syncHiddenLists ? 'Đang đồng bộ' : 'Chỉ máy bạn'}
+                      </span>
+                    </div>
+                    <div className="hide-list-popover-body">
+                      {allProjectLists.map((list: any) => {
+                        const isHidden = hiddenListSet.has(list.id);
+                        return (
+                          <button
+                            key={list.id}
+                            type="button"
+                            className={`hide-list-row ${isHidden ? 'is-hidden' : ''}`}
+                            onClick={() => handleToggleHideList(list.id)}
+                          >
+                            <span className="hide-list-row-title">
+                              {list.title} <small>({list.tasks?.length || 0})</small>
+                            </span>
+                            <span className="hide-list-row-badge">
+                              {isHidden ? (
+                                <>
+                                  <Eye size={13} /> Hiện lại
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff size={13} /> Ẩn
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {hiddenLists.length > 0 && (
+                      <div className="hide-list-popover-footer">
+                        <button type="button" className="hide-show-all-btn" onClick={handleShowAllLists}>
+                          <Eye size={14} /> Hiện lại tất cả ({hiddenLists.length})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -727,7 +979,18 @@ export default function Board() {
                 ref={boardProvided.innerRef}
                 {...boardProvided.droppableProps}
               >
-                {data.currentProject?.lists?.map((list: any, listIndex: number) => {
+                {visibleLists.length === 0 && hiddenLists.length > 0 && (
+                  <div className="all-lists-hidden-card">
+                    <EyeOff size={22} color="#94a3b8" />
+                    <div style={{ fontWeight: 700, fontSize: '14px' }}>
+                      Tất cả {hiddenLists.length} khung đang được ẩn
+                    </div>
+                    <button type="button" className="nav-btn create-btn" onClick={handleShowAllLists}>
+                      <Eye size={15} /> Hiện lại tất cả khung
+                    </button>
+                  </div>
+                )}
+                {visibleLists.map((list: any, listIndex: number) => {
                   const typingPeers = sameRoutePeers.filter((p) => p.focusedListId === list.id);
                   const draggingListPeer = sameRoutePeers.find((p) => p.draggingListId === list.id);
 
@@ -772,14 +1035,24 @@ export default function Board() {
                                 <GripVertical size={16} className="list-grip" />
                                 <h2 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{list.title}</h2>
                               </div>
-                              <button
-                                className="icon-btn"
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={() => handleDeleteList(list.id)}
-                                title="Xóa danh sách"
-                              >
-                                <Trash2 size={16} />
-                              </button>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
+                                <button
+                                  className="icon-btn"
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={() => handleToggleHideList(list.id)}
+                                  title={syncHiddenLists ? 'Ẩn khung này (đồng bộ với người khác)' : 'Ẩn khung này (chỉ ẩn trên màn hình của bạn)'}
+                                >
+                                  <EyeOff size={15} />
+                                </button>
+                                <button
+                                  className="icon-btn"
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={() => handleDeleteList(list.id)}
+                                  title="Xóa danh sách"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              </div>
                             </div>
 
                             <Droppable droppableId={list.id} type="TASK">

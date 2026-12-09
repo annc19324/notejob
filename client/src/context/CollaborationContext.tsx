@@ -72,6 +72,15 @@ export interface BoardUpdatedEvent {
   timestamp: number;
 }
 
+export interface HiddenListsSyncEvent {
+  projectId: string;
+  hiddenListIds: string[];
+  actorSocketId?: string | null;
+  actorUserId?: string | null;
+  actorName?: string | null;
+  timestamp: number;
+}
+
 export interface LiveCursorState {
   socketId: string;
   route: string;
@@ -108,6 +117,9 @@ interface CollaborationContextValue {
   subscribeBoardUpdate: (listener: (event: BoardUpdatedEvent) => void) => () => void;
   subscribeProjectsUpdate: (listener: (event: { actorSocketId?: string; timestamp: number }) => void) => () => void;
   subscribeProfileUpdate: (listener: (profile: { fullName?: string; username?: string; avatar?: string | null }) => void) => () => void;
+  emitHiddenListsSync: (projectId: string, hiddenListIds: string[]) => void;
+  requestHiddenListsSync: (projectId: string) => void;
+  subscribeHiddenListsSync: (listener: (event: HiddenListsSyncEvent) => void) => () => void;
   refreshAuthConnection: () => void;
   invitePeerToCurrentBoard: (targetUserId: string, projectId: string, peerName: string) => Promise<void>;
 }
@@ -244,6 +256,7 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
   const boardListenersRef = useRef<Set<(e: BoardUpdatedEvent) => void>>(new Set());
   const projectsListenersRef = useRef<Set<(e: { actorSocketId?: string; timestamp: number }) => void>>(new Set());
   const profileListenersRef = useRef<Set<(p: { fullName?: string; username?: string; avatar?: string | null }) => void>>(new Set());
+  const hiddenListsListenersRef = useRef<Set<(e: HiddenListsSyncEvent) => void>>(new Set());
   const isProgrammaticScrollRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -535,6 +548,12 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
 
     socket.on('board:updated', (event: BoardUpdatedEvent) => {
       for (const listener of boardListenersRef.current) {
+        listener(event);
+      }
+    });
+
+    socket.on('board:hidden_lists_synced', (event: HiddenListsSyncEvent) => {
+      for (const listener of hiddenListsListenersRef.current) {
         listener(event);
       }
     });
@@ -846,6 +865,25 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
+  const emitHiddenListsSync = useCallback((projectId: string, hiddenListIds: string[]) => {
+    const socket = socketRef.current;
+    if (!socket || !socket.connected || !projectId) return;
+    socket.emit('board:hidden_lists_sync', { projectId, hiddenListIds });
+  }, []);
+
+  const requestHiddenListsSync = useCallback((projectId: string) => {
+    const socket = socketRef.current;
+    if (!socket || !socket.connected || !projectId) return;
+    socket.emit('board:hidden_lists_request', { projectId });
+  }, []);
+
+  const subscribeHiddenListsSync = useCallback((listener: (event: HiddenListsSyncEvent) => void) => {
+    hiddenListsListenersRef.current.add(listener);
+    return () => {
+      hiddenListsListenersRef.current.delete(listener);
+    };
+  }, []);
+
   const startFollowing = useCallback((socketId: string) => {
     const target = allSessions.find((s) => s.socketId === socketId);
     if (!target) return;
@@ -911,6 +949,9 @@ export const CollaborationProvider: React.FC<{ children: React.ReactNode }> = ({
         subscribeBoardUpdate,
         subscribeProjectsUpdate,
         subscribeProfileUpdate,
+        emitHiddenListsSync,
+        requestHiddenListsSync,
+        subscribeHiddenListsSync,
         refreshAuthConnection,
         invitePeerToCurrentBoard,
       }}

@@ -75,6 +75,7 @@ export interface PresenceSession {
 
 let ioInstance: Server | null = null;
 const sessions = new Map<string, PresenceSession>();
+const boardSharedHiddenLists = new Map<string, string[]>();
 
 function pickColor(): string {
   const usedCounts = new Map<string, number>();
@@ -428,6 +429,40 @@ export function initRealtime(httpServer: HttpServer): Server {
         draggingListTitle: current.draggingListTitle,
         focusedListId: current.focusedListId,
       });
+    });
+
+    socket.on('board:hidden_lists_sync', (payload: { projectId?: string; hiddenListIds?: string[] }) => {
+      const current = sessions.get(socket.id);
+      if (!current || !payload?.projectId || !Array.isArray(payload.hiddenListIds)) return;
+      const projectId = String(payload.projectId).slice(0, 100);
+      const cleanIds = payload.hiddenListIds
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .slice(0, 200);
+      boardSharedHiddenLists.set(projectId, cleanIds);
+      socket.to(`board:${projectId}`).emit('board:hidden_lists_synced', {
+        projectId,
+        hiddenListIds: cleanIds,
+        actorSocketId: socket.id,
+        actorUserId: current.userId,
+        actorName: current.fullName || current.username,
+        timestamp: Date.now(),
+      });
+    });
+
+    socket.on('board:hidden_lists_request', (payload: { projectId?: string }) => {
+      if (!payload?.projectId) return;
+      const projectId = String(payload.projectId).slice(0, 100);
+      const saved = boardSharedHiddenLists.get(projectId);
+      if (saved) {
+        socket.emit('board:hidden_lists_synced', {
+          projectId,
+          hiddenListIds: saved,
+          actorSocketId: null,
+          actorUserId: null,
+          actorName: null,
+          timestamp: Date.now(),
+        });
+      }
     });
 
     socket.on('disconnect', () => {

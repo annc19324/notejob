@@ -12,7 +12,7 @@ export default function SheetPage() {
   const { id: routeProjectId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const initialSheetId = searchParams.get('sheetId');
+  const initialDay = searchParams.get('day');
 
   const { setPageContext, subscribeBoardUpdate, subscribeProfileUpdate, mySocketId } = useCollaboration();
 
@@ -128,7 +128,7 @@ export default function SheetPage() {
             projectName={projectName}
             lists={lists}
             mode="page"
-            initialSheetId={initialSheetId}
+            initialDay={initialDay}
             onBackToBoard={() => navigate(`/board/${projectId}`)}
           />
         ) : (
