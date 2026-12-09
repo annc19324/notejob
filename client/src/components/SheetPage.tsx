@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import { UserCircle } from 'lucide-react';
 import ExcelSheetView from './ExcelSheetView';
@@ -10,9 +10,7 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 export default function SheetPage() {
   const { id: routeProjectId } = useParams();
-  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const initialDay = searchParams.get('day');
 
   const { setPageContext, subscribeBoardUpdate, subscribeProfileUpdate, mySocketId } = useCollaboration();
 
@@ -128,7 +126,6 @@ export default function SheetPage() {
             projectName={projectName}
             lists={lists}
             mode="page"
-            initialDay={initialDay}
             onBackToBoard={() => navigate(`/board/${projectId}`)}
           />
         ) : (
