@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getBoardData, createProject, updateProject, deleteProject, inviteMember, joinProjectByLink, getProjectMembers, removeProjectMember, createTask, moveTask, createList, reorderLists, deleteList, deleteTask, getProjectSheets, createProjectSheet, updateProjectSheet, deleteProjectSheet } from '../controllers/board';
+import { getBoardData, createProject, updateProject, deleteProject, inviteMember, joinProjectByLink, getProjectMembers, removeProjectMember, createTask, moveTask, updateTaskDate, createList, reorderLists, deleteList, deleteTask, getProjectSheets, createProjectSheet, updateProjectSheet, deleteProjectSheet } from '../controllers/board';
 import { requireAuth } from '../middleware/auth';
 
 const router = Router();
@@ -24,5 +24,6 @@ router.delete('/list/:id', deleteList);
 router.post('/task', createTask);
 router.delete('/task/:id', deleteTask);
 router.put('/task/move', moveTask);
+router.put('/task/:id/date', updateTaskDate);
 
 export default router;

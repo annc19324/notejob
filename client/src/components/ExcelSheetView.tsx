@@ -63,15 +63,22 @@ export interface ProjectSheet {
   updatedAt?: string;
 }
 
+interface BoardTaskItem {
+  id: string;
+  content: string;
+  createdAt?: string;
+  updatedAt?: string;
+  activities?: Array<{
+    id: string;
+    content: string;
+    createdAt: string;
+  }>;
+}
+
 interface BoardList {
   id: string;
   title: string;
-  tasks?: Array<{
-    id: string;
-    content: string;
-    createdAt?: string;
-    updatedAt?: string;
-  }>;
+  tasks?: BoardTaskItem[];
 }
 
 interface ExcelSheetViewProps {
@@ -145,6 +152,22 @@ function safeFormatDate(dateStr?: string): string {
   const d = new Date(dateStr);
   if (Number.isNaN(d.getTime())) return format(new Date(), 'dd/MM/yyyy');
   return format(d, 'dd/MM/yyyy');
+}
+
+function getTaskRealDate(task: BoardTaskItem, listTitle: string): string {
+  const activities = task.activities || [];
+  if (activities.length > 0) {
+    const moveToThisList = activities.find(
+      (a) => a.content && a.content.includes(`Đã di chuyển thẻ sang: ${listTitle}`)
+    );
+    if (moveToThisList?.createdAt) {
+      return safeFormatDate(moveToThisList.createdAt);
+    }
+    if (activities[0]?.createdAt) {
+      return safeFormatDate(activities[0].createdAt);
+    }
+  }
+  return safeFormatDate(task.updatedAt || task.createdAt);
 }
 
 function normalizeDateLabel(dateStr?: string): string {
@@ -287,7 +310,7 @@ function syncRowsWithBoard(
           sourceListId: list.id,
           sourceListTitle: list.title,
           sourceTaskId: task.id,
-          date: safeFormatDate(task.updatedAt || task.createdAt),
+          date: getTaskRealDate(task, list.title),
           images: inferImageCount(content, config.defaultImagesPerTask),
           pricePerImage: null,
           note: '',
@@ -299,6 +322,79 @@ function syncRowsWithBoard(
 
   return [...syncedRows, ...manualRows];
 }
+
+interface DateCellInputProps {
+  value: string;
+  cellKey: string;
+  onCommit: (nextDate: string) => void;
+  onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+}
+
+const DateCellInput: React.FC<DateCellInputProps> = ({ value, cellKey, onCommit, onKeyDown }) => {
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commitIfChanged = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      setDraft(value);
+      return;
+    }
+    // Accept yyyy-MM-dd or dd/MM/yyyy and normalize cleanly
+    const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? isoToDdmmyyyy(trimmed) : trimmed;
+    if (normalized !== value) {
+      onCommit(normalized);
+    } else {
+      setDraft(value);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', position: 'relative' }}>
+      <input
+        data-sheet-cell={cellKey}
+        className="excel-input excel-input-center"
+        style={{ paddingRight: '24px' }}
+        value={draft}
+        placeholder="dd/MM/yyyy"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commitIfChanged}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commitIfChanged();
+          }
+          onKeyDown(e);
+        }}
+      />
+      <input
+        type="date"
+        value={ddmmyyyyToIso(value)}
+        onChange={(e) => {
+          if (e.target.value) {
+            const next = isoToDdmmyyyy(e.target.value);
+            setDraft(next);
+            onCommit(next);
+          }
+        }}
+        title="Chọn ngày từ lịch"
+        style={{
+          position: 'absolute',
+          right: '4px',
+          width: '18px',
+          height: '18px',
+          opacity: 0.65,
+          cursor: 'pointer',
+          border: 'none',
+          background: 'transparent',
+          colorScheme: 'dark',
+        }}
+      />
+    </div>
+  );
+};
 
 export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
   projectId,
@@ -845,6 +941,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
   };
 
   const handleUpdateCell = (rowId: string, patch: Partial<SheetRow>) => {
+    const targetRow = workbook?.rows.find((r) => r.id === rowId);
     updateWorkbook(
       (s) => ({
         ...s,
@@ -852,6 +949,18 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       }),
       true
     );
+
+    // If user manually changed the date of a synced task, also update the task's date on the Board!
+    if (patch.date && targetRow?.sourceTaskId) {
+      const token = localStorage.getItem('token');
+      axios
+        .put(
+          `${API_URL}/api/board/task/${targetRow.sourceTaskId}/date`,
+          { date: patch.date },
+          { headers: { Authorization: `Bearer ${token}` } }
+        )
+        .catch((err) => console.error('Sync task date failed:', err));
+    }
   };
 
   const handleAddEmptyRow = (customDate?: string) => {
@@ -1783,12 +1892,13 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                         </span>
                       </td>
                       <td className="excel-cell">
-                        <input
-                          data-sheet-cell={`${rowIndex}-2`}
-                          className="excel-input excel-input-center"
+                        <DateCellInput
+                          cellKey={`${rowIndex}-2`}
                           value={row.date}
-                          placeholder="dd/MM/yyyy"
-                          onChange={(e) => handleUpdateCell(row.id, { date: e.target.value })}
+                          onCommit={(nextDate) => {
+                            handleUpdateCell(row.id, { date: nextDate });
+                            toast.success(`Đã chuyển task ${row.taskCode || ''} sang ngày ${nextDate}`);
+                          }}
                           onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 2)}
                         />
                       </td>

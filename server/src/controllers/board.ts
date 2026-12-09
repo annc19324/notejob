@@ -172,27 +172,24 @@ export const moveTask = async (req: AuthRequest, res: Response) => {
     let projectId: string | null = null;
 
     await prisma.$transaction(async (tx) => {
-      // Temporarily assign moved task to new list
-      await tx.task.update({
-        where: { id: taskId },
-        data: { listId: destListId }
-      });
+      // Only update the moved task's listId (preserving sibling tasks' updatedAt!)
+      if (sourceListId !== destListId) {
+        await tx.task.update({
+          where: { id: taskId },
+          data: { listId: destListId }
+        });
+      }
 
+      // Update order using raw SQL so Prisma @updatedAt does NOT overwrite sibling tasks' dates!
       if (sourceTaskIds && Array.isArray(sourceTaskIds)) {
         for (let i = 0; i < sourceTaskIds.length; i++) {
-          await tx.task.update({
-            where: { id: sourceTaskIds[i] },
-            data: { order: i }
-          });
+          await tx.$executeRaw`UPDATE "Task" SET "order" = ${i} WHERE "id" = ${sourceTaskIds[i]}`;
         }
       }
 
       if (sourceListId !== destListId && destTaskIds && Array.isArray(destTaskIds)) {
         for (let i = 0; i < destTaskIds.length; i++) {
-          await tx.task.update({
-            where: { id: destTaskIds[i] },
-            data: { order: i }
-          });
+          await tx.$executeRaw`UPDATE "Task" SET "order" = ${i} WHERE "id" = ${destTaskIds[i]}`;
         }
       }
 
@@ -222,6 +219,57 @@ export const moveTask = async (req: AuthRequest, res: Response) => {
     res.json({ success: true });
   } catch (error) {
     console.error('moveTask Error:', error);
+    res.status(500).json({ error: 'Server error' });
+  }
+};
+
+export const updateTaskDate = async (req: AuthRequest, res: Response) => {
+  try {
+    const taskId = req.params.id as string;
+    const { date } = req.body; // ISO date string or dd/MM/yyyy
+    if (!date || typeof date !== 'string') {
+      return res.status(400).json({ error: 'Thiếu ngày cần cập nhật' });
+    }
+
+    let targetDate: Date | null = null;
+    const dmy = date.trim().match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmy) {
+      // Set noon VN time (+07:00) so date stays identical in both UTC and VN timezone
+      targetDate = new Date(
+        `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}T12:00:00+07:00`
+      );
+    } else {
+      const parsed = new Date(date);
+      if (!Number.isNaN(parsed.getTime())) targetDate = parsed;
+    }
+
+    if (!targetDate || Number.isNaN(targetDate.getTime())) {
+      return res.status(400).json({ error: 'Định dạng ngày không hợp lệ' });
+    }
+
+    const existing = await prisma.task.findUnique({
+      where: { id: taskId },
+      include: { list: { select: { projectId: true } }, activities: { orderBy: { createdAt: 'desc' }, take: 1 } }
+    });
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy thẻ' });
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE "Task" SET "updatedAt" = ${targetDate} WHERE "id" = ${taskId}`;
+      if (existing.activities[0]) {
+        await tx.$executeRaw`UPDATE "TaskActivity" SET "createdAt" = ${targetDate} WHERE "id" = ${existing.activities[0].id}`;
+      }
+    });
+
+    emitBoardUpdated(existing.list.projectId, {
+      type: 'task:updated',
+      actorSocketId: getActorSocketId(req),
+      actorUserId: req.userId,
+      payload: { taskId, updatedAt: targetDate.toISOString() }
+    });
+
+    res.json({ success: true, updatedAt: targetDate.toISOString() });
+  } catch (error) {
+    console.error('updateTaskDate Error:', error);
     res.status(500).json({ error: 'Server error' });
   }
 };

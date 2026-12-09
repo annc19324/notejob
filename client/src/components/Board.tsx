@@ -480,8 +480,8 @@ export default function Board() {
     if (source.droppableId === destination.droppableId) {
       const newTasks = Array.from(sourceList.tasks);
       const [removed] = newTasks.splice(source.index, 1);
-      const movedTask = { ...(removed as any), updatedAt: new Date().toISOString() } as any;
-      newTasks.splice(destination.index, 0, movedTask);
+      // Preserve original date when simply reordering inside the same list
+      newTasks.splice(destination.index, 0, removed);
 
       const newLists = currentProject.lists.map((list: any) => {
         if (list.id === sourceList.id) return { ...list, tasks: newTasks };
@@ -1103,7 +1103,7 @@ export default function Board() {
                                             </div>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', padding: '0 4px' }}>
                                               <span className="task-card-time" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                                                {format(new Date(task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
+                                                {format(new Date(task.activities?.[0]?.createdAt || task.updatedAt || task.createdAt), 'HH:mm:ss dd/MM/yyyy')}
                                               </span>
                                               <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
                                                 <span title="Xem lịch sử" style={{ display: 'flex', alignItems: 'center' }}>
