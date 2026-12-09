@@ -20,6 +20,10 @@ import {
   Filter,
   Calculator,
   Users,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  ArrowUpDown,
 } from 'lucide-react';
 import { useCollaboration } from '../context/CollaborationContext';
 
@@ -134,6 +138,55 @@ function safeFormatDate(dateStr?: string): string {
   return format(d, 'dd/MM/yyyy');
 }
 
+function normalizeDateLabel(dateStr?: string): string {
+  const trimmed = (dateStr || '').trim();
+  return trimmed || 'Chưa ghi ngày';
+}
+
+function parseDateToObj(dateStr?: string): Date | null {
+  const trimmed = (dateStr || '').trim();
+  if (!trimmed) return null;
+  const dmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmy) {
+    const day = parseInt(dmy[1], 10);
+    const month = parseInt(dmy[2], 10) - 1;
+    const year = parseInt(dmy[3], 10);
+    const d = new Date(year, month, day);
+    if (!Number.isNaN(d.getTime()) && d.getFullYear() === year && d.getMonth() === month && d.getDate() === day) {
+      return d;
+    }
+  }
+  const ymd = trimmed.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (ymd) {
+    const year = parseInt(ymd[1], 10);
+    const month = parseInt(ymd[2], 10) - 1;
+    const day = parseInt(ymd[3], 10);
+    const d = new Date(year, month, day);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return null;
+}
+
+function parseDateToSortKey(dateStr?: string): number {
+  const d = parseDateToObj(dateStr);
+  if (!d) return 0;
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+
+const VI_WEEKDAYS = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+
+function formatDateHeading(dateLabel: string): string {
+  const d = parseDateToObj(dateLabel);
+  if (!d) return dateLabel;
+  return `${VI_WEEKDAYS[d.getDay()]}, ${dateLabel}`;
+}
+
+function isoToDdmmyyyy(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return format(new Date(), 'dd/MM/yyyy');
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 function normalizeConfig(raw: any, lists: BoardList[]): SheetConfig {
   const included = Array.isArray(raw?.includedListIds)
     ? raw.includedListIds
@@ -234,10 +287,17 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
   // UI filters & popovers
   const [searchQuery, setSearchQuery] = useState('');
   const [workerFilter, setWorkerFilter] = useState<string>('ALL');
+  const [dateFilter, setDateFilter] = useState<string>('ALL');
+  const [groupByDate, setGroupByDate] = useState<boolean>(true);
+  const [dateSortOrder, setDateSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [collapsedDates, setCollapsedDates] = useState<Record<string, boolean>>({});
   const [showListPicker, setShowListPicker] = useState(false);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [pasteWorker, setPasteWorker] = useState('');
+  const [pasteDateIso, setPasteDateIso] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+  const [newDayIso, setNewDayIso] = useState(() => format(new Date(), 'yyyy-MM-dd'));
+  const [showAddDayPicker, setShowAddDayPicker] = useState(false);
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
@@ -498,8 +558,11 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
     );
   };
 
-  const handleAddEmptyRow = () => {
+  const handleAddEmptyRow = (customDate?: string) => {
     if (!activeSheet) return;
+    const targetDate =
+      customDate ||
+      (dateFilter !== 'ALL' && dateFilter !== 'Chưa ghi ngày' ? dateFilter : format(new Date(), 'dd/MM/yyyy'));
     const newRow: SheetRow = {
       id: `row-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       taskCode: '',
@@ -507,13 +570,25 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       sourceListId: null,
       sourceListTitle: 'Nhập tay',
       sourceTaskId: null,
-      date: format(new Date(), 'dd/MM/yyyy'),
+      date: targetDate,
       images: activeSheet.config.defaultImagesPerTask,
       pricePerImage: null,
       note: '',
       paid: false,
     };
     updateActiveSheet((s) => ({ ...s, rows: [...s.rows, newRow] }), true);
+    setCollapsedDates((prev) => ({ ...prev, [normalizeDateLabel(targetDate)]: false }));
+  };
+
+  const handleToggleDayPaid = (rowIds: string[], nextPaid: boolean) => {
+    const idSet = new Set(rowIds);
+    updateActiveSheet(
+      (s) => ({
+        ...s,
+        rows: s.rows.map((r) => (idSet.has(r.id) ? { ...r, paid: nextPaid } : r)),
+      }),
+      true
+    );
   };
 
   const handleBulkPaste = () => {
@@ -527,7 +602,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       return;
     }
 
-    const today = format(new Date(), 'dd/MM/yyyy');
+    const pasteDate = isoToDdmmyyyy(pasteDateIso);
     const newRows: SheetRow[] = tokens.map((code, idx) => ({
       id: `row-paste-${Date.now()}-${idx}`,
       taskCode: code,
@@ -535,7 +610,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       sourceListId: null,
       sourceListTitle: 'Dán nhanh',
       sourceTaskId: null,
-      date: today,
+      date: pasteDate,
       images: activeSheet.config.defaultImagesPerTask,
       pricePerImage: null,
       note: '',
@@ -545,7 +620,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
     updateActiveSheet((s) => ({ ...s, rows: [...s.rows, ...newRows] }), true);
     setPasteText('');
     setShowPasteBox(false);
-    toast.success(`Đã thêm ${newRows.length} task (${newRows.length * activeSheet.config.defaultImagesPerTask} ảnh)!`);
+    toast.success(`Đã thêm ${newRows.length} task vào ngày ${pasteDate} (${newRows.length * activeSheet.config.defaultImagesPerTask} ảnh)!`);
   };
 
   const handleDeleteRow = (rowId: string) => {
@@ -620,6 +695,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       { worker: string; key: string; tasks: number; images: number; gross: number; deduction: number; net: number }
     >();
     for (const row of allRows) {
+      if (dateFilter !== 'ALL' && normalizeDateLabel(row.date) !== dateFilter) continue;
       const label = row.worker.trim() || 'Chưa gán';
       const key = row.worker.trim() || 'UNASSIGNED';
       const unitPrice = row.pricePerImage ?? config.pricePerImage;
@@ -640,23 +716,152 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         net: item.gross - deduction,
       };
     });
-  }, [allRows, config.pricePerImage, config.deductionPercent]);
+  }, [allRows, dateFilter, config.pricePerImage, config.deductionPercent]);
+
+  const dateSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      { dateLabel: string; sortKey: number; tasks: number; images: number; gross: number; deduction: number; net: number }
+    >();
+    for (const row of allRows) {
+      if (workerFilter === 'UNASSIGNED' && row.worker.trim() !== '') continue;
+      if (workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' && row.worker.trim() !== workerFilter) continue;
+      const dateLabel = normalizeDateLabel(row.date);
+      const unitPrice = row.pricePerImage ?? config.pricePerImage;
+      const imgs = Math.max(0, Number(row.images) || 0);
+      const gross = imgs * unitPrice;
+
+      const cur = map.get(dateLabel) || {
+        dateLabel,
+        sortKey: parseDateToSortKey(dateLabel),
+        tasks: 0,
+        images: 0,
+        gross: 0,
+        deduction: 0,
+        net: 0,
+      };
+      cur.tasks += 1;
+      cur.images += imgs;
+      cur.gross += gross;
+      map.set(dateLabel, cur);
+    }
+    return Array.from(map.values())
+      .map((item) => {
+        const deduction = Math.round(item.gross * (config.deductionPercent / 100));
+        return {
+          ...item,
+          deduction,
+          net: item.gross - deduction,
+        };
+      })
+      .sort((a, b) => (dateSortOrder === 'desc' ? b.sortKey - a.sortKey : a.sortKey - b.sortKey));
+  }, [allRows, workerFilter, dateSortOrder, config.pricePerImage, config.deductionPercent]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allRows.filter((row) => {
-      if (workerFilter === 'UNASSIGNED' && row.worker.trim() !== '') return false;
-      if (workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' && row.worker.trim() !== workerFilter) return false;
-      if (!q) return true;
-      return (
-        row.taskCode.toLowerCase().includes(q) ||
-        row.worker.toLowerCase().includes(q) ||
-        (row.sourceListTitle || '').toLowerCase().includes(q) ||
-        row.note.toLowerCase().includes(q) ||
-        row.date.toLowerCase().includes(q)
-      );
-    });
-  }, [allRows, workerFilter, searchQuery]);
+    return allRows
+      .filter((row) => {
+        if (workerFilter === 'UNASSIGNED' && row.worker.trim() !== '') return false;
+        if (workerFilter !== 'ALL' && workerFilter !== 'UNASSIGNED' && row.worker.trim() !== workerFilter) return false;
+        if (dateFilter !== 'ALL' && normalizeDateLabel(row.date) !== dateFilter) return false;
+        if (!q) return true;
+        return (
+          row.taskCode.toLowerCase().includes(q) ||
+          row.worker.toLowerCase().includes(q) ||
+          (row.sourceListTitle || '').toLowerCase().includes(q) ||
+          row.note.toLowerCase().includes(q) ||
+          row.date.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const ka = parseDateToSortKey(a.date);
+        const kb = parseDateToSortKey(b.date);
+        if (ka === kb) return 0;
+        return dateSortOrder === 'desc' ? kb - ka : ka - kb;
+      });
+  }, [allRows, workerFilter, dateFilter, dateSortOrder, searchQuery]);
+
+  const groupedByDate = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        dateLabel: string;
+        sortKey: number;
+        rows: SheetRow[];
+        tasks: number;
+        images: number;
+        gross: number;
+        deduction: number;
+        net: number;
+        allPaid: boolean;
+        workerBreakdown: Array<{ worker: string; tasks: number; images: number; net: number }>;
+      }
+    >();
+
+    for (const row of filteredRows) {
+      const dateLabel = normalizeDateLabel(row.date);
+      let grp = groups.get(dateLabel);
+      if (!grp) {
+        grp = {
+          dateLabel,
+          sortKey: parseDateToSortKey(dateLabel),
+          rows: [],
+          tasks: 0,
+          images: 0,
+          gross: 0,
+          deduction: 0,
+          net: 0,
+          allPaid: true,
+          workerBreakdown: [],
+        };
+        groups.set(dateLabel, grp);
+      }
+      grp.rows.push(row);
+    }
+
+    return Array.from(groups.values())
+      .map((grp) => {
+        const perWorker = new Map<string, { worker: string; tasks: number; images: number; gross: number }>();
+        let images = 0;
+        let gross = 0;
+        let allPaid = grp.rows.length > 0;
+
+        for (const r of grp.rows) {
+          const imgs = Math.max(0, Number(r.images) || 0);
+          const unitPrice = r.pricePerImage ?? config.pricePerImage;
+          const rowGross = imgs * unitPrice;
+          images += imgs;
+          gross += rowGross;
+          if (!r.paid) allPaid = false;
+
+          const wName = r.worker.trim() || 'Chưa gán';
+          const wCur = perWorker.get(wName) || { worker: wName, tasks: 0, images: 0, gross: 0 };
+          wCur.tasks += 1;
+          wCur.images += imgs;
+          wCur.gross += rowGross;
+          perWorker.set(wName, wCur);
+        }
+
+        const deduction = Math.round(gross * (config.deductionPercent / 100));
+        const net = gross - deduction;
+        const workerBreakdown = Array.from(perWorker.values()).map((w) => {
+          const wDed = Math.round(w.gross * (config.deductionPercent / 100));
+          return { worker: w.worker, tasks: w.tasks, images: w.images, net: w.gross - wDed };
+        });
+
+        return {
+          ...grp,
+          tasks: grp.rows.length,
+          images,
+          gross,
+          deduction,
+          net,
+          allPaid,
+          workerBreakdown,
+        };
+      })
+      .sort((a, b) => (dateSortOrder === 'desc' ? b.sortKey - a.sortKey : a.sortKey - b.sortKey));
+  }, [filteredRows, dateSortOrder, config.pricePerImage, config.deductionPercent]);
 
   const totals = useMemo(() => {
     let tasks = 0;
@@ -698,7 +903,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
     const escapeCsv = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
     const lines = [headers.map(escapeCsv).join(',')];
 
-    filteredRows.forEach((row, idx) => {
+    const pushRow = (row: SheetRow, idx: number) => {
       const imgs = Math.max(0, Number(row.images) || 0);
       const unitPrice = row.pricePerImage ?? config.pricePerImage;
       const rowGross = imgs * unitPrice;
@@ -706,7 +911,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       const rowNet = rowGross - rowDeduction;
       lines.push(
         [
-          idx + 1,
+          idx,
           row.taskCode,
           row.worker,
           row.sourceListTitle || '',
@@ -722,7 +927,36 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
           .map(escapeCsv)
           .join(',')
       );
-    });
+    };
+
+    if (groupByDate && groupedByDate.length > 0) {
+      let runningIdx = 1;
+      for (const group of groupedByDate) {
+        for (const row of group.rows) {
+          pushRow(row, runningIdx++);
+        }
+        lines.push(
+          [
+            '',
+            `CỘNG NGÀY ${group.dateLabel}`,
+            `${group.tasks} task`,
+            '',
+            group.dateLabel,
+            group.images,
+            '',
+            group.gross,
+            -group.deduction,
+            group.net,
+            group.allPaid ? 'Đã trả hết' : '',
+            '',
+          ]
+            .map(escapeCsv)
+            .join(',')
+        );
+      }
+    } else {
+      filteredRows.forEach((row, idx) => pushRow(row, idx + 1));
+    }
 
     lines.push(
       [
@@ -768,14 +1002,15 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
       'Ghi chú',
     ].join('\t');
 
-    const body = filteredRows.map((row, idx) => {
+    const body: string[] = [];
+    const formatTsvRow = (row: SheetRow, idx: number) => {
       const imgs = Math.max(0, Number(row.images) || 0);
       const unitPrice = row.pricePerImage ?? config.pricePerImage;
       const rowGross = imgs * unitPrice;
       const rowDeduction = Math.round(rowGross * (config.deductionPercent / 100));
       const rowNet = rowGross - rowDeduction;
       return [
-        idx + 1,
+        idx,
         row.taskCode,
         row.worker,
         row.sourceListTitle || '',
@@ -787,7 +1022,33 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         rowNet,
         row.note,
       ].join('\t');
-    });
+    };
+
+    if (groupByDate && groupedByDate.length > 0) {
+      let runningIdx = 1;
+      for (const group of groupedByDate) {
+        for (const row of group.rows) {
+          body.push(formatTsvRow(row, runningIdx++));
+        }
+        body.push(
+          [
+            '',
+            `CỘNG NGÀY ${group.dateLabel}`,
+            `${group.tasks} task`,
+            '',
+            group.dateLabel,
+            group.images,
+            '',
+            group.gross,
+            -group.deduction,
+            group.net,
+            '',
+          ].join('\t')
+        );
+      }
+    } else {
+      filteredRows.forEach((row, idx) => body.push(formatTsvRow(row, idx + 1)));
+    }
 
     const footer = [
       'TỔNG',
@@ -919,7 +1180,9 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
           <div className="excel-kpi-label">Tổng số Task</div>
           <div className="excel-kpi-value">{formatNumber(totals.tasks)}</div>
           <div className="excel-kpi-sub">
-            {workerFilter === 'ALL' ? 'Tất cả người làm' : `Lọc: ${workerFilter === 'UNASSIGNED' ? 'Chưa gán' : workerFilter}`}
+            {dateFilter === 'ALL' ? `${groupedByDate.length} ngày` : `Ngày ${dateFilter}`}
+            {' • '}
+            {workerFilter === 'ALL' ? 'Tất cả' : workerFilter === 'UNASSIGNED' ? 'Chưa gán' : workerFilter}
           </div>
         </div>
         <div className="excel-kpi-card">
@@ -949,6 +1212,37 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
         </div>
       </div>
 
+      {/* Date Breakdown & Filter Bar */}
+      {dateSummaries.length > 0 && (
+        <div className="excel-worker-bar excel-date-bar">
+          <div className="excel-worker-bar-label">
+            <Calendar size={14} color="#38bdf8" /> Theo ngày:
+          </div>
+          <button
+            type="button"
+            className={`excel-worker-chip ${dateFilter === 'ALL' ? 'active' : ''}`}
+            onClick={() => setDateFilter('ALL')}
+          >
+            Tất cả ({dateSummaries.length} ngày)
+          </button>
+          {dateSummaries.map((d) => (
+            <button
+              key={d.dateLabel}
+              type="button"
+              className={`excel-worker-chip excel-date-chip ${dateFilter === d.dateLabel ? 'active' : ''}`}
+              onClick={() => setDateFilter(dateFilter === d.dateLabel ? 'ALL' : d.dateLabel)}
+              title={`${formatDateHeading(d.dateLabel)} | Gộp: ${formatVnd(d.gross)} | Trừ ${config.deductionPercent}%: -${formatVnd(d.deduction)} | Thực nhận: ${formatVnd(d.net)}`}
+            >
+              <strong>{d.dateLabel}</strong>
+              <span className="excel-worker-chip-meta">
+                {d.tasks} task • {d.images} ảnh
+              </span>
+              <span className="excel-worker-chip-net">{formatVnd(d.net)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Worker Breakdown Bar */}
       {workerSummaries.length > 0 && (
         <div className="excel-worker-bar">
@@ -960,7 +1254,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
             className={`excel-worker-chip ${workerFilter === 'ALL' ? 'active' : ''}`}
             onClick={() => setWorkerFilter('ALL')}
           >
-            Tất cả ({allRows.length})
+            Tất cả ({workerSummaries.reduce((acc, w) => acc + w.tasks, 0)})
           </button>
           {workerSummaries.map((w) => (
             <button
@@ -1072,6 +1366,64 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
             )}
           </div>
 
+          <button
+            type="button"
+            className={`excel-btn ${groupByDate ? 'excel-btn-accent' : ''}`}
+            onClick={() => setGroupByDate((v) => !v)}
+            title="Chia bảng thành từng nhóm ngày kèm dòng tổng từng ngày"
+          >
+            <Calendar size={14} />
+            <span>Chia theo ngày</span>
+          </button>
+
+          <button
+            type="button"
+            className="excel-btn"
+            onClick={() => setDateSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+            title="Đổi thứ tự sắp xếp ngày mới nhất / cũ nhất"
+          >
+            <ArrowUpDown size={14} />
+            <span className="hide-on-mobile">{dateSortOrder === 'desc' ? 'Mới nhất' : 'Cũ nhất'}</span>
+          </button>
+
+          <div style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className="excel-btn"
+              onClick={() => setShowAddDayPicker((v) => !v)}
+              title="Tạo dòng mới cho một ngày cụ thể"
+            >
+              <Calendar size={14} />
+              <span>+ Thêm ngày</span>
+            </button>
+            {showAddDayPicker && (
+              <div className="excel-list-picker-popover" style={{ width: '240px', right: 0, left: 'auto' }}>
+                <div className="excel-popover-title">Chọn ngày muốn thêm</div>
+                <input
+                  type="date"
+                  className="excel-paste-worker-input"
+                  style={{ width: '100%', colorScheme: 'dark' }}
+                  value={newDayIso}
+                  onChange={(e) => setNewDayIso(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="excel-btn excel-btn-green"
+                  style={{ justifyContent: 'center', marginTop: '4px' }}
+                  onClick={() => {
+                    const label = isoToDdmmyyyy(newDayIso);
+                    handleAddEmptyRow(label);
+                    setDateFilter('ALL');
+                    setShowAddDayPicker(false);
+                    toast.success(`Đã thêm dòng mới vào ngày ${label}`);
+                  }}
+                >
+                  <Plus size={14} /> Thêm vào ngày {isoToDdmmyyyy(newDayIso)}
+                </button>
+              </div>
+            )}
+          </div>
+
           <button type="button" className="excel-btn" onClick={handleManualSyncBoard} title="Kéo các task mới từ khung đã chọn vào bảng">
             <RefreshCw size={14} />
             <span>Đồng bộ Board</span>
@@ -1087,7 +1439,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
             <span>Dán nhanh</span>
           </button>
 
-          <button type="button" className="excel-btn excel-btn-primary" onClick={handleAddEmptyRow}>
+          <button type="button" className="excel-btn excel-btn-primary" onClick={() => handleAddEmptyRow()}>
             <Plus size={14} />
             <span>Thêm dòng</span>
           </button>
@@ -1116,6 +1468,16 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
               value={pasteWorker}
               onChange={(e) => setPasteWorker(e.target.value)}
             />
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
+              <span>Ngày:</span>
+              <input
+                type="date"
+                className="excel-paste-worker-input"
+                style={{ colorScheme: 'dark' }}
+                value={pasteDateIso}
+                onChange={(e) => setPasteDateIso(e.target.value)}
+              />
+            </label>
           </div>
           <textarea
             className="excel-paste-textarea"
@@ -1178,8 +1540,11 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                   <strong>"Thêm dòng" / "Dán nhanh"</strong>.
                 </td>
               </tr>
-            ) : (
-              filteredRows.map((row, rowIndex) => {
+            ) : (() => {
+              let globalRowIndex = 0;
+
+              const renderDataRow = (row: SheetRow, displayStt: number) => {
+                const navRowIndex = globalRowIndex++;
                 const imgs = Math.max(0, Number(row.images) || 0);
                 const unitPrice = row.pricePerImage ?? config.pricePerImage;
                 const gross = imgs * unitPrice;
@@ -1188,25 +1553,25 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
 
                 return (
                   <tr key={row.id} className={row.paid ? 'excel-row-paid' : ''}>
-                    <td className="excel-row-num">{rowIndex + 1}</td>
+                    <td className="excel-row-num">{displayStt}</td>
                     <td className="excel-cell">
                       <input
-                        data-sheet-cell={`${rowIndex}-0`}
+                        data-sheet-cell={`${navRowIndex}-0`}
                         className="excel-input excel-input-bold"
                         value={row.taskCode}
                         placeholder="Mã task..."
                         onChange={(e) => handleUpdateCell(row.id, { taskCode: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 0)}
+                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 0)}
                       />
                     </td>
                     <td className="excel-cell">
                       <input
-                        data-sheet-cell={`${rowIndex}-1`}
+                        data-sheet-cell={`${navRowIndex}-1`}
                         className="excel-input"
                         value={row.worker}
                         placeholder="Người làm..."
                         onChange={(e) => handleUpdateCell(row.id, { worker: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 1)}
+                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 1)}
                       />
                     </td>
                     <td className="excel-cell excel-cell-readonly">
@@ -1216,16 +1581,17 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                     </td>
                     <td className="excel-cell">
                       <input
-                        data-sheet-cell={`${rowIndex}-2`}
+                        data-sheet-cell={`${navRowIndex}-2`}
                         className="excel-input excel-input-center"
                         value={row.date}
+                        placeholder="dd/MM/yyyy"
                         onChange={(e) => handleUpdateCell(row.id, { date: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 2)}
+                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 2)}
                       />
                     </td>
                     <td className="excel-cell">
                       <input
-                        data-sheet-cell={`${rowIndex}-3`}
+                        data-sheet-cell={`${navRowIndex}-3`}
                         type="number"
                         min={0}
                         className="excel-input excel-input-num"
@@ -1233,12 +1599,12 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                         onChange={(e) =>
                           handleUpdateCell(row.id, { images: Math.max(0, Number(e.target.value) || 0) })
                         }
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 3)}
+                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 3)}
                       />
                     </td>
                     <td className="excel-cell">
                       <input
-                        data-sheet-cell={`${rowIndex}-4`}
+                        data-sheet-cell={`${navRowIndex}-4`}
                         type="number"
                         min={0}
                         step={100}
@@ -1251,7 +1617,7 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                             pricePerImage: v === '' ? null : Math.max(0, Number(v) || 0),
                           });
                         }}
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 4)}
+                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 4)}
                       />
                     </td>
                     <td className="excel-cell excel-cell-formula">{formatVnd(gross)}</td>
@@ -1267,12 +1633,12 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                     </td>
                     <td className="excel-cell">
                       <input
-                        data-sheet-cell={`${rowIndex}-5`}
+                        data-sheet-cell={`${navRowIndex}-5`}
                         className="excel-input"
                         value={row.note}
                         placeholder="Ghi chú..."
                         onChange={(e) => handleUpdateCell(row.id, { note: e.target.value })}
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 5)}
+                        onKeyDown={(e) => handleCellKeyDown(e, navRowIndex, 5)}
                       />
                     </td>
                     <td className="excel-cell excel-cell-action">
@@ -1287,8 +1653,104 @@ export const ExcelSheetView: React.FC<ExcelSheetViewProps> = ({
                     </td>
                   </tr>
                 );
-              })
-            )}
+              };
+
+              if (!groupByDate) {
+                return filteredRows.map((row, idx) => renderDataRow(row, idx + 1));
+              }
+
+              return groupedByDate.map((group) => {
+                const isCollapsed = Boolean(collapsedDates[group.dateLabel]);
+                const groupRowIds = group.rows.map((r) => r.id);
+
+                return (
+                  <React.Fragment key={group.dateLabel}>
+                    <tr className="excel-date-group-row">
+                      <td colSpan={13}>
+                        <div className="excel-date-group-inner">
+                          <div className="excel-date-group-left">
+                            <button
+                              type="button"
+                              className="excel-date-collapse-btn"
+                              onClick={() =>
+                                setCollapsedDates((prev) => ({
+                                  ...prev,
+                                  [group.dateLabel]: !prev[group.dateLabel],
+                                }))
+                              }
+                            >
+                              {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                              <Calendar size={14} color="#38bdf8" />
+                              <span className="excel-date-heading">{formatDateHeading(group.dateLabel)}</span>
+                            </button>
+
+                            <div className="excel-date-workers">
+                              {group.workerBreakdown.map((wb) => (
+                                <span key={wb.worker} className="excel-date-worker-pill">
+                                  <strong>{wb.worker}</strong>: {wb.tasks} task ({formatVnd(wb.net)})
+                                </span>
+                              ))}
+                            </div>
+
+                            <button
+                              type="button"
+                              className="excel-date-add-btn"
+                              onClick={() =>
+                                handleAddEmptyRow(
+                                  group.dateLabel === 'Chưa ghi ngày'
+                                    ? format(new Date(), 'dd/MM/yyyy')
+                                    : group.dateLabel
+                                )
+                              }
+                              title={`Thêm dòng mới vào ngày ${group.dateLabel}`}
+                            >
+                              <Plus size={12} /> Thêm dòng
+                            </button>
+                          </div>
+
+                          <div className="excel-date-group-right">
+                            <span>{group.tasks} task</span>
+                            <span>•</span>
+                            <span style={{ color: '#7dd3fc' }}>{formatNumber(group.images)} ảnh</span>
+                            <span>•</span>
+                            <span>Gộp: {formatVnd(group.gross)}</span>
+                            <span>•</span>
+                            <span className="excel-date-group-net">Thực nhận: {formatVnd(group.net)}</span>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+
+                    {!isCollapsed && group.rows.map((row, idx) => renderDataRow(row, idx + 1))}
+
+                    {!isCollapsed && (
+                      <tr className="excel-date-subtotal-row">
+                        <td className="excel-row-num">∑</td>
+                        <td colSpan={4} style={{ padding: '7px 10px', fontWeight: 700, fontSize: '12px' }}>
+                          Cộng ngày {group.dateLabel} ({group.tasks} task)
+                        </td>
+                        <td className="excel-subtotal-num">{formatNumber(group.images)} ảnh</td>
+                        <td className="excel-subtotal-num" style={{ color: 'var(--text-muted)' }}>—</td>
+                        <td className="excel-subtotal-num">{formatVnd(group.gross)}</td>
+                        <td className="excel-subtotal-num" style={{ color: '#fca5a5' }}>-{formatVnd(group.deduction)}</td>
+                        <td className="excel-subtotal-num excel-subtotal-net">{formatVnd(group.net)}</td>
+                        <td className="excel-cell excel-cell-check">
+                          <input
+                            type="checkbox"
+                            checked={group.allPaid}
+                            onChange={(e) => handleToggleDayPaid(groupRowIds, e.target.checked)}
+                            title={`Đánh dấu tất cả task ngày ${group.dateLabel} đã thanh toán`}
+                          />
+                        </td>
+                        <td colSpan={2} style={{ padding: '6px 10px', fontSize: '11px', color: 'var(--text-muted)' }}>
+                          {group.allPaid ? 'Đã trả hết ngày này' : 'Tick để trả cả ngày'}
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              });
+            })()}
           </tbody>
           <tfoot>
             <tr className="excel-total-row">
